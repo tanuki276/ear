@@ -157,4 +157,55 @@
   ME.isWaterTerrain = function (t) {
     return t === ME.TERRAIN.DEEP_OCEAN || t === ME.TERRAIN.SHALLOW_SEA;
   };
+
+  // ==========================================================================
+  // Geological world-age scale (Fix 3): the simulation runs in tick years,
+  // but the world also carries a "world age" on an Earth-like geological
+  // timescale (~4.6 billion years total). A compressive power curve maps
+  // tick years -> world-age years so that early eras span billions of years
+  // while the total stays Earth-proportioned, WITHOUT waiting real eons:
+  //   tick 124 (animal landfall)  -> ~4.00e9 years (approx. Earth's landfall)
+  //   tick 536                    -> ~4.40e9 years (intelligence gate, ~96%)
+  //   tick 3000                   -> ~4.55e9 years
+  //   tick -> infinity            ->  4.60e9 years (asymptote)
+  // ==========================================================================
+  ME.WORLD_AGE_MAX_YEARS = 4.6e9;
+  ME.WORLD_AGE_CURVE_A = 12.2;
+  ME.WORLD_AGE_CURVE_B = 0.817;
+  ME.WORLD_AGE_INTELLIGENCE_GATE = 4.4e9; // intelligent species never emerge before this world age
+  ME.WORLD_AGE_GIANT_GATE = 4.0e9; // giant species band opens at this world age (well before intelligence)
+
+  ME.worldAgeYears = function (tickYears) {
+    const t = Math.max(0, tickYears || 0);
+    if (t <= 0) return 0;
+    const u = Math.pow(t / ME.WORLD_AGE_CURVE_A, ME.WORLD_AGE_CURVE_B);
+    return ME.WORLD_AGE_MAX_YEARS * (1 - 1 / (1 + u));
+  };
+
+  // Inverse of ME.worldAgeYears (for reporting / tests).
+  ME.tickYearsForWorldAge = function (worldAgeYears) {
+    const y = ME.clamp(worldAgeYears || 0, 0, ME.WORLD_AGE_MAX_YEARS * 0.999999);
+    const f = y / ME.WORLD_AGE_MAX_YEARS;
+    const u = f / (1 - f);
+    return ME.WORLD_AGE_CURVE_A * Math.pow(u, 1 / ME.WORLD_AGE_CURVE_B);
+  };
+
+  // Human-readable geological age label. Coarse （億年） while the age is
+  // huge, finer （万年） as the curve flattens toward the present.
+  ME.formatWorldAge = function (worldAgeYears) {
+    const y = Math.max(0, Math.round(worldAgeYears || 0));
+    if (y < 1e8) {
+      const man = Math.floor(y / 1e4);
+      const rest = y % 1e4;
+      return man > 0 ? `${man.toLocaleString('en-US')}万${rest > 0 ? rest.toLocaleString('en-US') : ''}年` : `${y.toLocaleString('en-US')}年`;
+    }
+    const oku = Math.floor(y / 1e8);
+    const man = Math.floor((y % 1e8) / 1e4);
+    if (man > 0) return `${oku}億${man.toLocaleString('en-US')}万年`;
+    return `${oku}億年`;
+  };
+
+  ME.worldAgeLabel = function (tickYears) {
+    return ME.formatWorldAge(ME.worldAgeYears(tickYears));
+  };
 })(window);

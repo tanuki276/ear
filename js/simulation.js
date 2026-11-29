@@ -27,7 +27,7 @@
 
       // Dual-axis Era system: Bio Era + Climate Era
       this.bioEra = ME.ERAS.PRIMORDIAL;
-      this.eraHistory = [{ year: 0, era: ME.ERAS.PRIMORDIAL }];
+      this.eraHistory = [{ year: 0, worldAge: 0, worldAgeLabel: ME.formatWorldAge(0), era: ME.ERAS.PRIMORDIAL }];
 
       this.chronicle = [];
       this.nextChronicleId = 1;
@@ -45,6 +45,20 @@
       this.recordHistoryPoint();
     }
 
+    // Elapsed simulation time in (fractional) tick years
+    elapsedTickYears() {
+      return this.year + this.tickInYear / ME.TICKS_PER_YEAR;
+    }
+
+    // Geological world age (Fix 3): Earth-scale age derived from tick years
+    getWorldAgeYears() {
+      return ME.worldAgeYears(this.elapsedTickYears());
+    }
+
+    getWorldAgeLabel() {
+      return ME.formatWorldAge(this.getWorldAgeYears());
+    }
+
     setBioEra(newEra) {
       if (this.bioEra === newEra) return;
       // Never regress bio era backward (monotone evolutionary milestone eras)
@@ -58,13 +72,20 @@
       ];
       if (order.indexOf(newEra) <= order.indexOf(this.bioEra)) return;
       this.bioEra = newEra;
-      this.eraHistory.push({ year: this.year, era: newEra });
+      this.eraHistory.push({
+        year: this.year,
+        worldAge: Math.round(this.getWorldAgeYears()),
+        worldAgeLabel: this.getWorldAgeLabel(),
+        era: newEra,
+      });
     }
 
     addChronicle(type, text, meta = {}) {
       const entry = {
         id: this.nextChronicleId++,
         year: this.year,
+        worldAge: Math.round(this.getWorldAgeYears()),
+        worldAgeLabel: this.getWorldAgeLabel(),
         season: ME.SEASONS[this.tickInYear] || '春',
         type,
         text,
@@ -357,6 +378,8 @@
       return {
         seed: this.seed,
         year: this.year,
+        worldAgeYears: Math.round(this.getWorldAgeYears()),
+        worldAgeLabel: this.getWorldAgeLabel(),
         tickInYear: this.tickInYear,
         season: ME.SEASONS[this.tickInYear] || '春',
         dayPhase: this.climate.dayPhase,

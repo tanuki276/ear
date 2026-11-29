@@ -102,7 +102,59 @@
     },
 
     exportJSON(sim) {
-      return JSON.stringify(sim.serialize());
+      const data = sim.serialize();
+      const st = sim.getStats();
+      const season = ME.SEASONS[sim.tickInYear] || '春';
+
+      // Fix E: human-facing export layout (key order is intentional).
+      // 1) The very first key records WHEN this world was exported, both in
+      //    the game's own calendar (miniEarthDate: tick year / season) and
+      //    in the reconstructed real geological age (worldAgeYears/Label).
+      const exportedAt = {
+        miniEarthDate: {
+          tickYear: sim.year,
+          season,
+          tickInYear: sim.tickInYear,
+          totalTicks: sim.totalTicks,
+          label: `Y${sim.year} ${season}`,
+        },
+        worldAgeYears: st.worldAgeYears,
+        worldAgeLabel: st.worldAgeLabel,
+      };
+
+      // 2) Each species record leads with its traits (特徴), then its birth
+      //    year (originYear) and extinction year (extinctYear). The original
+      //    trait keys are ALSO kept in their usual places so that import /
+      //    deserialize reads exactly the same fields as before.
+      const reorderSpecies = (s) => {
+        const rec = {
+          traits: {
+            baseTraits: s.baseTraits,
+            meanTraits: s.meanTraits,
+          },
+          originYear: s.originYear !== undefined ? s.originYear : 0,
+          extinctYear: s.extinctYear !== undefined ? s.extinctYear : null,
+        };
+        for (const k of Object.keys(s)) {
+          if (k === 'originYear' || k === 'extinctYear') continue;
+          rec[k] = s[k];
+        }
+        return rec;
+      };
+
+      const out = { exportedAt };
+      for (const k of Object.keys(data)) {
+        if (k === 'eco' && data.eco) {
+          const ecoOut = {};
+          for (const ek of Object.keys(data.eco)) {
+            ecoOut[ek] = ek === 'species' ? (data.eco.species || []).map(reorderSpecies) : data.eco[ek];
+          }
+          out.eco = ecoOut;
+        } else {
+          out[k] = data[k];
+        }
+      }
+      return JSON.stringify(out);
     },
 
     importJSON(sim, jsonStr) {

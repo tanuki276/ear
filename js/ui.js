@@ -37,6 +37,17 @@
     migration: '大陸移動',
   };
 
+  // Fix D: Japanese labels for the per-agent death causes recorded by the eco
+  const DEATH_CAUSE_LABELS = {
+    thermal: '気温不適（熱ストレス）',
+    starvation: '飢餓',
+    predation: '捕食',
+    epidemic: '疫病',
+    disaster: '災害・環境変化',
+    age: '老衰',
+    unknown: '不明',
+  };
+
   class UIController {
     constructor(sim, renderer, charts) {
       this.sim = sim;
@@ -51,6 +62,7 @@
       this.chargeStart = 0;
       this.chargePos = null;
       this.selectedAgentId = null;
+      this.selectedAgentRecord = null; // Fix D: last-known record of the selected agent (kept after death)
       this.selectedMarkerId = null;
       this.activeRightTab = 'chronicle';
       this.activeMobilePanel = null;
@@ -87,6 +99,7 @@
         ME.Storage.clearAuto();
         this.sim.reset(this.sim.seed);
         this.selectedAgentId = null;
+        this.selectedAgentRecord = null;
         this.selectedMarkerId = null;
         this.renderer.selectedAgentId = null;
         this.renderer.selectedMarkerId = null;
@@ -271,6 +284,7 @@
         this.sim.reset(parsed);
         ME.Storage.saveAuto(this.sim);
         this.selectedAgentId = null;
+        this.selectedAgentRecord = null;
         this.selectedMarkerId = null;
         this.renderer.selectedAgentId = null;
         this.renderer.selectedMarkerId = null;
@@ -356,6 +370,7 @@
 
         if (agent) {
           this.selectedAgentId = agent.id;
+          this.captureAgentRecord(agent);
           this.selectedMarkerId = null;
           this.renderer.selectedAgentId = agent.id;
           this.renderer.selectedMarkerId = null;
@@ -365,6 +380,7 @@
         } else if (marker) {
           this.selectedMarkerId = marker.id;
           this.selectedAgentId = null;
+          this.selectedAgentRecord = null;
           this.renderer.selectedMarkerId = marker.id;
           this.renderer.selectedAgentId = null;
           this.setRightTab('inspector');
@@ -372,6 +388,7 @@
           this.renderInspector();
         } else {
           this.selectedAgentId = null;
+          this.selectedAgentRecord = null;
           this.selectedMarkerId = null;
           this.renderer.selectedAgentId = null;
           this.renderer.selectedMarkerId = null;
@@ -485,12 +502,19 @@
       el.textContent = `[${String(pos.cx).padStart(2, '0')},${String(pos.cy).padStart(2, '0')}] ${loc}・${ter} | ${t}°C | 湿度 ${m}% | ${bioLbl} | 標高 ${altM >= 0 ? '+' : ''}${altM}m`;
     }
 
-    syncAll(forceLists = false) {
+    syncAll(forceLists = false, lightCharts = false) {
+      // Fix D: release the ecosystem's watched-agent slot when nothing is selected
+      if (!this.selectedAgentId && this.sim.eco.watchedAgentId !== null) {
+        this.sim.eco.watchedAgentId = null;
+        this.sim.eco.watchedDeath = null;
+      }
       const st = this.sim.getStats();
       const dayLabel = st.dayPhase > 0.22 && st.dayPhase < 0.78 ? '昼' : '夜';
 
-      document.getElementById('val-year').textContent = `Y ${String(st.year).padStart(4, '0')}`;
-      document.getElementById('val-season').textContent = `${st.season}・${dayLabel}`;
+      // Fix 3: the headline clock is the geological world age; the raw
+      // simulation (tick) year stays visible as the sub-label.
+      document.getElementById('val-year').textContent = st.worldAgeLabel;
+      document.getElementById('val-season').textContent = `Y${String(st.year).padStart(4, '0')}・${st.season}・${dayLabel}`;
       document.getElementById('val-bio-era').textContent = st.bioEra;
       document.getElementById('val-climate-era').textContent = st.climateEra;
       document.getElementById('val-temp').textContent = `${st.globalTemp >= 0 ? '+' : ''}${st.globalTemp.toFixed(1)}°C`;
@@ -525,7 +549,7 @@
       }
       // Fix 0: Only update reintro <select> if species membership/extinct status actually changed & dropdown is not active!
       this.updateReintroSelect(null, false);
-      this.charts.renderAll(this.sim);
+      if (!lightCharts) this.charts.renderAll(this.sim);
     }
 
     renderChronicle(force = false) {
@@ -549,7 +573,7 @@
 
         div.innerHTML =
           `<div class="chron-meta">` +
-            `<span class="mono">Y${String(c.year).padStart(4, '0')} ${c.season}${hasLoc ? ` [${c.x},${c.y}]` : ''}</span>` +
+            `<span class="mono">${c.worldAgeLabel || ME.worldAgeLabel(c.year)} (Y${String(c.year).padStart(4, '0')}) ${c.season}${hasLoc ? ` [${c.x},${c.y}]` : ''}</span>` +
             `<span class="chron-tag ${tagCls}">${TYPE_LABELS[c.type] || c.type}</span>` +
           `</div>` +
           `<div class="chron-text"></div>`;
@@ -559,6 +583,7 @@
           div.addEventListener('click', () => {
             this.selectedMarkerId = c.id;
             this.selectedAgentId = null;
+            this.selectedAgentRecord = null;
             this.renderer.selectedMarkerId = c.id;
             this.renderer.selectedAgentId = null;
             this.setRightTab('inspector');
@@ -690,55 +715,136 @@
       }
     }
 
+    // Fix D: snapshot the selected agent's full record. Refreshed on every
+    // inspector render while the agent is alive, so when it dies the panel
+    // can keep showing its last known traits / location / fate. Only the
+    // single selected agent is retained, so memory stays bounded.
+    captureAgentRecord(ag) {
+      // Fix D: tell the ecosystem to keep this agent's exact fate in a
+      // dedicated slot when it dies (the recent-deaths ring can scroll past).
+      if (this.sim.eco.watchedAgentId !== ag.id) {
+        this.sim.eco.watchedAgentId = ag.id;
+        this.sim.eco.watchedDeath = null;
+      }
+      const sp = this.sim.eco.speciesMap.get(ag.speciesId);
+      const cx = ME.wrapX(Math.floor(ag.x));
+      const cy = ME.clampY(Math.floor(ag.y));
+      this.selectedAgentRecord = {
+        id: ag.id,
+        speciesId: ag.speciesId,
+        guild: ag.guild,
+        speciesName: sp ? sp.name : ag.speciesId,
+        speciesCode: sp ? sp.code : ag.speciesId,
+        speciesColor: sp ? sp.color : '#ccc',
+        techStage: sp ? sp.techStage : 0,
+        speciesCount: sp ? sp.count : 0,
+        meanTraits: sp ? Object.assign({}, sp.meanTraits) : null,
+        loc: this.sim.world.getLocationNameForGuild(cx, cy, ME.isMarineGuild(ag.guild)),
+        cx,
+        cy,
+        age: ag.age,
+        maxAge: ag.maxAge,
+        energy: ag.energy,
+        infected: ag.infected,
+        immune: ag.immune,
+        traits: Object.assign({}, ag.traits),
+        deathCause: ag.deathCause || null,
+        deathYear: typeof ag.deathYear === 'number' ? ag.deathYear : null,
+        recordYear: this.sim.year,
+      };
+      return this.selectedAgentRecord;
+    }
+
+    agentCardHTML(rec, dead) {
+      const optTemp = (15 + (rec.traits.heatTol - rec.traits.coldTol) * 20).toFixed(1);
+      const hunger = Math.max(0, Math.round(100 - rec.energy));
+      const stageRow =
+        rec.guild === ME.GUILD.INTELLIGENT
+          ? `<dt>知性発達段階</dt><dd>段階${rec.techStage}（${rec.techStage === 1 ? '群猟・採集' : rec.techStage === 2 ? '道具使用' : '火使用'}）</dd>`
+          : rec.guild === ME.GUILD.GIANT
+          ? `<dt>生態区分</dt><dd>巨体種（恐竜級）</dd>`
+          : '';
+      const fateRows = dead
+        ? `<dt>状態</dt><dd>死亡（最終記録）</dd>` +
+          `<dt>死亡年</dt><dd>${rec.deathYear !== null ? `${ME.worldAgeLabel(rec.deathYear)} (Y${String(rec.deathYear).padStart(4, '0')})` : '不明'}</dd>` +
+          `<dt>死因</dt><dd>${DEATH_CAUSE_LABELS[rec.deathCause] || rec.deathCause || '不明'}</dd>`
+        : '';
+      const mt = rec.meanTraits;
+      return (
+        `<div class="insp-card">` +
+          `<div class="insp-title">` +
+            `<span>個体 #${rec.id}${dead ? '（死亡）' : ''}</span>` +
+            `<span class="mono" style="color:${rec.speciesColor}">${rec.speciesCode}</span>` +
+          `</div>` +
+          `<dl class="kv-grid mono">` +
+            `<dt>所属種</dt><dd>${rec.speciesName}</dd>` +
+            `<dt>役割ギルド</dt><dd>${ME.GUILD_NAMES[rec.guild] || rec.guild}</dd>` +
+            stageRow +
+            fateRows +
+            `<dt>${dead ? '最期の場所' : '現在地'}</dt><dd>${rec.loc} [${rec.cx},${rec.cy}]</dd>` +
+            `<dt>年齢 / 寿命</dt><dd>${rec.age.toFixed(1)} / ${rec.maxAge.toFixed(1)} 年</dd>` +
+            `<dt>空腹度</dt><dd>${hunger}% (残エネルギー ${rec.energy.toFixed(0)})</dd>` +
+            `<dt>健康状態</dt><dd>${rec.infected > 0 ? '感染中' : rec.immune > 0 ? '免疫保有' : '正常'}</dd>` +
+            `<dt>至適気温</dt><dd>${optTemp}°C</dd>` +
+            `<dt>活動性</dt><dd>${rec.traits.nocturnal > 0.55 ? '夜行性傾向' : '昼行性傾向'}</dd>` +
+          `</dl>` +
+        `</div>` +
+        `<div class="insp-card">` +
+          `<div class="insp-title"><span>個体形質 vs 種平均 (${rec.speciesCount}体)</span></div>` +
+          `<dl class="kv-grid mono">` +
+            `<dt>移動速度</dt><dd>${(rec.traits.speed * 100).toFixed(0)} / 平均 ${mt ? (mt.speed * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>体格</dt><dd>${(rec.traits.size * 100).toFixed(0)} / 平均 ${mt ? (mt.size * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>耐寒性</dt><dd>${(rec.traits.coldTol * 100).toFixed(0)} / 平均 ${mt ? (mt.coldTol * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>耐暑性</dt><dd>${(rec.traits.heatTol * 100).toFixed(0)} / 平均 ${mt ? (mt.heatTol * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>社会性</dt><dd>${((rec.traits.sociality || 0.45) * 100).toFixed(0)} / 平均 ${mt ? ((mt.sociality || 0.45) * 100).toFixed(0) : '-'}</dd>` +
+          `</dl>` +
+        `</div>`
+      );
+    }
+
     renderInspector() {
       const body = document.getElementById('inspector-body');
       if (this.selectedAgentId) {
         const ag = this.sim.eco.agents.find((a) => a.id === this.selectedAgentId && a.alive);
-        if (!ag) {
-          body.innerHTML = `<div class="empty-note">選択中の個体 #${this.selectedAgentId} は死亡または消滅しました。マップ上の別個体をタップしてください。</div>`;
+        if (ag) {
+          // Alive: refresh the retained record, then render it live.
+          const rec = this.captureAgentRecord(ag);
+          body.innerHTML = this.agentCardHTML(rec, false);
           return;
         }
-        const sp = this.sim.eco.speciesMap.get(ag.speciesId);
-        const cx = ME.wrapX(Math.floor(ag.x));
-        const cy = ME.clampY(Math.floor(ag.y));
-        const loc = this.sim.world.getLocationNameForGuild(cx, cy, ME.isMarineGuild(ag.guild));
-        const optTemp = (15 + (ag.traits.heatTol - ag.traits.coldTol) * 20).toFixed(1);
-        const hunger = Math.max(0, Math.round(100 - ag.energy));
-        const stageRow =
-          sp && sp.guild === ME.GUILD.INTELLIGENT
-            ? `<dt>知性発達段階</dt><dd>段階${sp.techStage}（${sp.techStage === 1 ? '群猟・採集' : sp.techStage === 2 ? '道具使用' : '火使用'}）</dd>`
-            : sp && sp.guild === ME.GUILD.GIANT
-            ? `<dt>生態区分</dt><dd>巨体種（恐竜級）</dd>`
-            : '';
-
-        body.innerHTML =
-          `<div class="insp-card">` +
-            `<div class="insp-title">` +
-              `<span>個体 #${ag.id}</span>` +
-              `<span class="mono" style="color:${sp ? sp.color : '#ccc'}">${sp ? sp.code : ag.speciesId}</span>` +
-            `</div>` +
-            `<dl class="kv-grid mono">` +
-              `<dt>所属種</dt><dd>${sp ? sp.name : ag.speciesId}</dd>` +
-              `<dt>役割ギルド</dt><dd>${ME.GUILD_NAMES[ag.guild] || ag.guild}</dd>` +
-              stageRow +
-              `<dt>現在地</dt><dd>${loc} [${cx},${cy}]</dd>` +
-              `<dt>年齢 / 寿命</dt><dd>${ag.age.toFixed(1)} / ${ag.maxAge.toFixed(1)} 年</dd>` +
-              `<dt>空腹度</dt><dd>${hunger}% (残エネルギー ${ag.energy.toFixed(0)})</dd>` +
-              `<dt>健康状態</dt><dd>${ag.infected > 0 ? '感染中' : ag.immune > 0 ? '免疫保有' : '正常'}</dd>` +
-              `<dt>至適気温</dt><dd>${optTemp}°C</dd>` +
-              `<dt>活動性</dt><dd>${ag.traits.nocturnal > 0.55 ? '夜行性傾向' : '昼行性傾向'}</dd>` +
-            `</dl>` +
-          `</div>` +
-          `<div class="insp-card">` +
-            `<div class="insp-title"><span>個体形質 vs 種平均 (${sp ? sp.count : 0}体)</span></div>` +
-            `<dl class="kv-grid mono">` +
-              `<dt>移動速度</dt><dd>${(ag.traits.speed * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.speed * 100).toFixed(0) : '-'}</dd>` +
-              `<dt>体格</dt><dd>${(ag.traits.size * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.size * 100).toFixed(0) : '-'}</dd>` +
-              `<dt>耐寒性</dt><dd>${(ag.traits.coldTol * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.coldTol * 100).toFixed(0) : '-'}</dd>` +
-              `<dt>耐暑性</dt><dd>${(ag.traits.heatTol * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.heatTol * 100).toFixed(0) : '-'}</dd>` +
-              `<dt>社会性</dt><dd>${((ag.traits.sociality || 0.45) * 100).toFixed(0)} / 平均 ${sp ? ((sp.meanTraits.sociality || 0.45) * 100).toFixed(0) : '-'}</dd>` +
-            `</dl>` +
-          `</div>`;
+        // Fix D: the agent died — keep showing its last record (with death
+        // year & cause) instead of discarding the panel. The exact fate is
+        // recovered from the ecosystem's bounded recent-deaths ring.
+        const rec = this.selectedAgentRecord;
+        if (rec && rec.id === this.selectedAgentId) {
+          if (rec.deathYear === null) {
+            // First choice: the ecosystem's dedicated watched-agent slot.
+            const wd = this.sim.eco.watchedDeath;
+            if (wd && wd.id === rec.id) {
+              rec.deathYear = wd.year;
+              rec.deathCause = wd.cause;
+            }
+          }
+          if (rec.deathYear === null) {
+            const deaths = this.sim.eco.recentDeaths || [];
+            for (let i = deaths.length - 1; i >= 0; i--) {
+              if (deaths[i].id === rec.id) {
+                rec.deathYear = deaths[i].year;
+                rec.deathCause = deaths[i].cause;
+                break;
+              }
+            }
+            if (rec.deathYear === null) {
+              // Not in the ring (e.g. died long before selection tracking):
+              // fall back to the last year it was seen alive.
+              rec.deathYear = rec.recordYear;
+              rec.deathCause = rec.deathCause || 'unknown';
+            }
+          }
+          body.innerHTML = this.agentCardHTML(rec, true);
+          return;
+        }
+        body.innerHTML = `<div class="empty-note">選択中の個体 #${this.selectedAgentId} は死亡または消滅しました。マップ上の別個体をタップしてください。</div>`;
         return;
       }
 
@@ -749,7 +855,7 @@
             `<div class="insp-card">` +
               `<div class="insp-title">` +
                 `<span>歴史観測マーカー</span>` +
-                `<span class="mono">Y${String(m.year).padStart(4, '0')} ${m.season}</span>` +
+                `<span class="mono">${m.worldAgeLabel || ME.worldAgeLabel(m.year)} (Y${String(m.year).padStart(4, '0')}) ${m.season}</span>` +
               `</div>` +
               `<dl class="kv-grid mono" style="margin-bottom:8px">` +
                 `<dt>種別</dt><dd>${TYPE_LABELS[m.type] || m.type}</dd>` +

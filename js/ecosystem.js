@@ -47,6 +47,11 @@
       this.giantPressure = {};       // speciesId -> accumulated warm+lush large-size score
       this.intelligentPressure = {}; // speciesId -> accumulated sociality+stability score
       this._statTick = 0;
+      this._curYear = 0;              // current tick year (for death records)
+      this._tempTrail = [];          // recent global meanTemp samples (climate stability for giant pressure)
+      this.recentDeaths = [];        // last <=128 individual deaths { id, speciesId, cause, year } (Fix D)
+      this.watchedAgentId = null;    // agent id the inspector is showing (Fix D)
+      this.watchedDeath = null;      // exact fate of the watched agent, single slot (Fix D)
     }
 
     init(world, climate, rng) {
@@ -71,6 +76,11 @@
       this.giantPressure = {};
       this.intelligentPressure = {};
       this._statTick = 0;
+      this._curYear = 0;
+      this._tempTrail = [];
+      this.recentDeaths = [];
+      this.watchedAgentId = null;
+      this.watchedDeath = null;
       this.milestones = {
         fishYear: null,
         mpredYear: null,
@@ -154,11 +164,25 @@
       this.radiationBoostYears = Math.max(this.radiationBoostYears, years);
     }
 
-    recordDeath(speciesId, cause) {
+    recordDeath(speciesId, cause, agent) {
       const sp = this.speciesMap.get(speciesId);
-      if (!sp || !sp.deathCauses) return;
-      if (sp.deathCauses[cause] !== undefined) {
+      if (sp && sp.deathCauses && sp.deathCauses[cause] !== undefined) {
         sp.deathCauses[cause] += 1;
+      }
+      // Stamp the individual agent so the inspector can keep showing its
+      // record (incl. death year & cause) after death (Fix D).
+      if (agent) {
+        agent.deathCause = cause;
+        agent.deathYear = this._curYear;
+        // Bounded ring of recent deaths so the UI can recover the exact
+        // fate of a selected agent even after it leaves the agents array.
+        this.recentDeaths.push({ id: agent.id, speciesId, cause, year: this._curYear });
+        if (this.recentDeaths.length > 128) this.recentDeaths.shift();
+        // The UI-watched agent (the one shown in the inspector) gets a
+        // dedicated single-slot record that can never be evicted.
+        if (agent.id === this.watchedAgentId) {
+          this.watchedDeath = { id: agent.id, speciesId, cause, year: this._curYear };
+        }
       }
     }
 
@@ -184,6 +208,7 @@
         sociality: mutate(base.sociality !== undefined ? base.sociality : 0.45, sd * 0.8),
       };
 
+
       const isMarine = ME.isMarineGuild(sp.guild);
       const maxAge =
         sp.guild === G.ZOOPLANKTON ? 5.5 + traits.size * 3 :
@@ -208,7 +233,7 @@
         migX: 0,
         migY: 0,
         migTimer: 0,
-        energy: isGiant ? 95 : sp.guild === G.CARN || sp.guild === G.MPRED ? 66 : 58,
+        energy: isGiant ? 120 : sp.guild === G.CARN || sp.guild === G.MPRED ? 66 : 58,
         age,
         maxAge,
         reproCooldown: randomAge ? rng.int(0, 6) : 7,
@@ -244,10 +269,13 @@
     getThermalStress(traits, cellTemp, sp) {
       const optTemp = 15.0 + (traits.heatTol - traits.coldTol) * 20.0;
       const isGiant = sp && sp.guild === G.GIANT;
-      // Giants have narrower thermal tolerance & slow adaptability!
-      const halfWidth = (isGiant ? 5.2 : 7.6) + (traits.coldTol + traits.heatTol) * (isGiant ? 2.5 : 4.2);
+      // Giants have narrower thermal tolerance & slow adaptability. Tuned so a
+      // giant lineage can persist for centuries while the climate stays warm
+      // and stable, yet still collapses quickly under cooling / sharp swings
+      // (climate-coupled fragility is intentional, per design directive).
+      const halfWidth = (isGiant ? 6.0 : 7.6) + (traits.coldTol + traits.heatTol) * (isGiant ? 2.8 : 4.2);
       const diff = Math.abs(cellTemp - optTemp);
-      let stress = diff > halfWidth ? (diff - halfWidth) / (isGiant ? 6.5 : 9.5) : 0;
+      let stress = diff > halfWidth ? (diff - halfWidth) / (isGiant ? 7.5 : 9.5) : 0;
 
       if (cellTemp < 6) {
         let coldPen = Math.max(0, (6 - cellTemp) / 14) * Math.max(0, 0.85 - traits.coldTol);
@@ -256,11 +284,11 @@
           coldPen *= 0.30;
           stress *= 0.35;
         }
-        if (isGiant) coldPen *= 2.3;
+        if (isGiant) coldPen *= 1.9;
         stress += coldPen;
       } else if (cellTemp > 27) {
         let heatPen = Math.max(0, (cellTemp - 27) / 14) * Math.max(0, 0.85 - traits.heatTol);
-        if (isGiant) heatPen *= 1.6;
+        if (isGiant) heatPen *= 1.4;
         stress += heatPen;
       }
       return stress;
@@ -293,6 +321,7 @@
     }
 
     step(world, climate, year, tickInYear, rng, onEvent) {
+      this._curYear = year;
       this.rebuildSpatialIndex();
 
       const W = world.W;
@@ -314,6 +343,8 @@
         const sp = this.speciesMap.get(a.speciesId);
         if (!sp) {
           a.alive = false;
+          a.deathCause = 'unknown';
+          a.deathYear = year;
           continue;
         }
 
@@ -335,7 +366,7 @@
         if (a.age >= a.maxAge) {
           if (rng.next() < 0.35 + (a.age - a.maxAge) * 0.4) {
             a.alive = false;
-            this.recordDeath(a.speciesId, 'age');
+            this.recordDeath(a.speciesId, 'age', a);
             this.depositCarrion(world, ME.clampY(Math.floor(a.y)) * W + ME.wrapX(Math.floor(a.x)), tr.size, isMarine);
             continue;
           }
@@ -364,7 +395,7 @@
             }
             if (!escaped) {
               a.alive = false;
-              this.recordDeath(a.speciesId, 'disaster');
+              this.recordDeath(a.speciesId, 'disaster', a);
               continue;
             }
           }
@@ -372,7 +403,7 @@
             a.energy -= 24 * world.fire[ci];
             if (rng.next() < 0.42) {
               a.alive = false;
-              this.recordDeath(a.speciesId, 'disaster');
+              this.recordDeath(a.speciesId, 'disaster', a);
               this.depositCarrion(world, ci, tr.size, false);
               continue;
             }
@@ -383,7 +414,7 @@
             a.energy -= 9;
             if (rng.next() < 0.16) {
               a.alive = false;
-              this.recordDeath(a.speciesId, 'disaster');
+              this.recordDeath(a.speciesId, 'disaster', a);
               continue;
             }
           }
@@ -403,7 +434,7 @@
             }
             if (!escaped) {
               a.alive = false;
-              this.recordDeath(a.speciesId, 'disaster');
+              this.recordDeath(a.speciesId, 'disaster', a);
               continue;
             }
           }
@@ -426,14 +457,14 @@
           g === G.SCAVENGER ? 2.25 :
           g === G.CARN ? 2.48 :
           g === G.MPRED ? 2.90 :
-          g === G.GIANT ? 4.80 :
+          g === G.GIANT ? 4.45 :
           g === G.INTELLIGENT ? 2.75 :
           2.65;
         const basalCost =
           baseRate *
           (0.65 + tr.size * 0.46 + tr.speed * 0.25) *
           (0.85 + activity * 0.15) +
-          thermalStress * thermalStress * (isGiant ? 7.8 : 4.2);
+          thermalStress * thermalStress * (isGiant ? 6.2 : 4.2);
         a.energy -= basalCost;
 
         // Disease progression
@@ -442,7 +473,7 @@
           a.energy -= 4.8;
           if (rng.next() < 0.062) {
             a.alive = false;
-            this.recordDeath(a.speciesId, 'epidemic');
+            this.recordDeath(a.speciesId, 'epidemic', a);
             this.recordEpidemicDeath(a.speciesId);
             this.depositCarrion(world, ci, tr.size, isMarine);
             continue;
@@ -520,7 +551,7 @@
 
         // Territorial interference / crowding stress (reduced for small rare populations!)
         if (isPurePred && sameCount >= 2) {
-          a.energy -= (sameCount - 1) * (isGiant ? 2.4 : 1.35);
+          a.energy -= (sameCount - 1) * (isGiant ? 1.1 : 1.35);
         } else if (!isPurePred && sameCount > (isIntel ? 10 : 7)) {
           a.energy -= (sameCount - 7) * 0.68;
         }
@@ -566,7 +597,7 @@
             const prey = agents[preyIdx];
             if (prey.alive && bestPreyDist < 2.2 && rng.next() < 0.28) {
               prey.alive = false;
-              this.recordDeath(prey.speciesId, 'predation');
+              this.recordDeath(prey.speciesId, 'predation', prey);
               a.energy += 20;
             }
           }
@@ -612,7 +643,7 @@
 
                 if (rng.next() < catchProb) {
                   prey.alive = false;
-                  this.recordDeath(prey.speciesId, 'predation');
+                  this.recordDeath(prey.speciesId, 'predation', prey);
                   this.depositCarrion(world, preyCi, prey.traits.size * 0.6, isMarine);
                   a.energy += (isGiant ? 48 : g === G.CARN ? 26 : 24) + prey.traits.size * (isGiant ? 28 : 14);
                 } else {
@@ -661,7 +692,19 @@
             a.energy += bite * 105 * toolBonus * (0.8 + coopBonus * 0.25);
           }
 
-          // Cooperative hunting (strong predation pressure, with realistic low-prey search dilution)
+          // Cooperative hunting — REBALANCED (Fix F): intelligent hunters are
+          // a real extinction risk, but must not erase the terrestrial
+          // guilds. Three brakes, all rooted in optimal foraging:
+          //  (1) Prey switching: as total terrestrial prey falls, hunting
+          //      efficiency collapses toward zero and the band lives by
+          //      gathering instead (steep scarcity dilution, near-zero floor).
+          //  (2) Rare-prey protection: a species down to a few dozen
+          //      individuals is not worth chasing — hunters leave it alone
+          //      unless literally starving, so intelligence alone rarely
+          //      delivers the finishing blow.
+          //  (3) Own-density dependence: the more intelligent hunters there
+          //      are, the less each one gains (interference / territorial
+          //      division), and their breeding threshold rises (below).
           if (preyIdx !== -1 && a.energy < 74) {
             const prey = agents[preyIdx];
             if (prey.alive) {
@@ -675,13 +718,16 @@
 
               if (dist < 1.90) {
                 const terrPrey = this._guildCounts[G.HERB] + this._guildCounts[G.SMALL] + this._guildCounts[G.GIANT];
-                const sparseDil = ME.clamp(terrPrey / 140, 0.18, 1.0);
+                const sparseDil = ME.clamp((terrPrey - 30) / 170, 0.04, 1.0);
+                const intelCrowd = ME.clamp(1.12 - (this._guildCounts[G.INTELLIGENT] || 0) / 500, 0.55, 1.0);
                 const k2 = 2.0;
                 const densF = (localPreyCount * localPreyCount) / (localPreyCount * localPreyCount + k2);
-                const huntProb = ME.clamp(0.36 * coopBonus * (sp.techStage >= 2 ? 1.2 : 1.0), 0.18, 0.72) * densF * sparseDil;
-                if (rng.next() < huntProb) {
+                const huntProb = ME.clamp(0.32 * coopBonus * (sp.techStage >= 2 ? 1.15 : 1.0), 0.15, 0.50) * densF * sparseDil * intelCrowd;
+                const preySp = this.speciesMap.get(prey.speciesId);
+                const rarePrey = preySp && preySp.count > 0 && preySp.count < 30 && a.energy >= 30;
+                if (!rarePrey && rng.next() < huntProb) {
                   prey.alive = false;
-                  this.recordDeath(prey.speciesId, 'predation');
+                  this.recordDeath(prey.speciesId, 'predation', prey);
                   const preyCi = ME.clampY(Math.floor(prey.y)) * W + ME.wrapX(Math.floor(prey.x));
                   this.depositCarrion(world, preyCi, prey.traits.size * 0.4, false);
                   a.energy += 26 + prey.traits.size * 16;
@@ -735,7 +781,7 @@
             const prey = agents[preyIdx];
             if (prey.alive && bestPreyDist < 2.4 && rng.next() < 0.36) {
               prey.alive = false;
-              this.recordDeath(prey.speciesId, 'predation');
+              this.recordDeath(prey.speciesId, 'predation', prey);
               a.energy += 22;
             }
           }
@@ -779,7 +825,7 @@
         else {
           const resArr = isMarine ? world.plankton : world.veg;
           const localFood = resArr[ci];
-          const minFood = isGiant ? 0.22 : isMarine ? 0.06 : 0.08;
+          const minFood = isGiant ? 0.15 : isMarine ? 0.06 : 0.08;
 
           // Diet niche bonus: browser prefers forest (vegStage >= 2), grazer prefers plains (vegStage <= 2)
           let nicheBonus = 1.0;
@@ -789,7 +835,7 @@
           }
 
           if (localFood > minFood) {
-            const bite = Math.min(localFood - 0.02, (isGiant ? 0.22 : isSmall ? 0.06 : 0.10) + tr.size * 0.06);
+            const bite = Math.min(localFood - 0.02, (isGiant ? 0.28 : isSmall ? 0.06 : 0.10) + tr.size * 0.06);
             if (bite > 0) {
               resArr[ci] = Math.max(0, localFood - bite);
               const gainMult =
@@ -807,10 +853,37 @@
           } else {
             // Depleted local pasture -> long-distance migration
             if (a.migTimer <= 0) {
-              const ang = rng.range(0, Math.PI * 2);
-              a.migX = Math.cos(ang);
-              a.migY = Math.sin(ang);
-              a.migTimer = rng.int(6, 14);
+              // Giants (Fix A persistence): a random walk starves a giant
+              // herd in a grazed-out area, so they first scan a wide radius
+              // for the richest pasture and head straight for it.
+              let headed = false;
+              if (isGiant && !isMarine) {
+                let bestV = minFood, bx = 0, by = 0;
+                for (let dy = -3; dy <= 3; dy++) {
+                  const ny = cy + dy;
+                  if (ny < 0 || ny >= H) continue;
+                  for (let dx = -3; dx <= 3; dx++) {
+                    if (dx === 0 && dy === 0) continue;
+                    const nx = ME.wrapX(cx + dx);
+                    const ni = ny * W + nx;
+                    if (world.elev[ni] < seaLevel || world.fire[ni] > 0) continue;
+                    if (world.veg[ni] > bestV) { bestV = world.veg[ni]; bx = dx; by = dy; }
+                  }
+                }
+                if (bx !== 0 || by !== 0) {
+                  const len = Math.hypot(bx, by) || 1;
+                  a.migX = bx / len;
+                  a.migY = by / len;
+                  a.migTimer = 5;
+                  headed = true;
+                }
+              }
+              if (!headed) {
+                const ang = rng.range(0, Math.PI * 2);
+                a.migX = Math.cos(ang);
+                a.migY = Math.sin(ang);
+                a.migTimer = rng.int(6, 14);
+              }
             } else {
               a.migTimer--;
             }
@@ -821,7 +894,7 @@
             const zp = agents[preyIdx];
             if (zp.alive && rng.next() < 0.35) {
               zp.alive = false;
-              this.recordDeath(zp.speciesId, 'predation');
+              this.recordDeath(zp.speciesId, 'predation', zp);
               a.energy += 18;
             }
           }
@@ -900,11 +973,11 @@
         }
 
         // Energy clamp & exact death-cause attribution (Fix 2!)
-        a.energy = Math.min(a.energy, isGiant ? 165 : 118);
+        a.energy = Math.min(a.energy, isGiant ? 215 : 118);
         if (a.energy <= 0) {
           a.alive = false;
           const cause = thermalStress >= 0.45 ? 'thermal' : 'starvation';
-          this.recordDeath(a.speciesId, cause);
+          this.recordDeath(a.speciesId, cause, a);
           this.depositCarrion(world, ci, tr.size, isMarine);
           continue;
         }
@@ -912,9 +985,16 @@
         // Reproduction (with gentle low-population Allee/recovery boost so rare species aren't instantly snuffed out by noise)
         const rareRecovery = sp.count > 0 && sp.count < 16 ? 0.86 : 1.0;
         const maturity = isGiant ? 3.5 : isIntel ? 2.6 : isPurePred ? 1.5 : isSmall ? 0.55 : 0.9;
-        const reproThresh =
-          (isGiant ? 128 : isPurePred ? 82 : isSmall ? 54 : isIntel ? 84 : 68) * rareRecovery +
+        let reproThresh =
+          (isGiant ? 112 : isPurePred ? 82 : isSmall ? 54 : isIntel ? 84 : 68) * rareRecovery +
           tr.size * 10;
+        // Fix F: intelligent species are density-limited — as their own
+        // population grows, territories and social friction raise the
+        // energy needed to breed, so they plateau instead of overrunning
+        // the continent and hunting everything else to extinction.
+        if (isIntel) {
+          reproThresh *= 1 + (this._guildCounts[G.INTELLIGENT] || 0) / 320;
+        }
         const maxPerCellCrowd = isGiant ? 2 : isPurePred ? 2 : isSmall ? 10 : 7;
 
         // Per-guild soft ceiling so no single guild starves MAX_AGENTS for all others
@@ -1383,6 +1463,8 @@
 
           this.milestones.landfall = {
             year,
+            worldAge: Math.round(ME.worldAgeYears(year)),
+            worldAgeLabel: ME.worldAgeLabel(year),
             location: locName,
             x: anchor.land.x,
             y: anchor.land.y,
@@ -1478,6 +1560,45 @@
       const groups = new Map();
       const radMult = this.radiationBoostYears > 0 ? 1.75 : 1.0;
 
+      // Climate suitability for giant evolution (Fix A): sample the global
+      // mean temperature once per check (checks run every 8 tick years, so
+      // the trail spans ~80 years). Warmth sets the ceiling, stability over
+      // the trail scales it, and ice ages / impact winters shut it off.
+      this._tempTrail.push(climate.meanTemp);
+      if (this._tempTrail.length > 10) this._tempTrail.shift();
+      let tMin = Infinity, tMax = -Infinity;
+      for (const t of this._tempTrail) { if (t < tMin) tMin = t; if (t > tMax) tMax = t; }
+      const tempSwing = this._tempTrail.length > 1 ? tMax - tMin : 0;
+      const warmFactor = ME.clamp((climate.meanTemp - 10.0) / 6.0, 0, 1);
+      const stabilityFactor = ME.clamp(1 - Math.max(0, tempSwing - 2.5) / 6.0, 0, 1);
+      let giantClimateScore = warmFactor * (0.35 + 0.65 * stabilityFactor);
+      if (climate.iceAgeActive || climate.iceAgeStrength >= 0.35) giantClimateScore = 0;
+      else if (climate.aerosol >= 0.35) giantClimateScore *= 0.25;
+      this._giantClimateScore = giantClimateScore;
+      this._giantClimateInfo = {
+        score: Math.round(giantClimateScore * 1000) / 1000,
+        meanTemp: Math.round(climate.meanTemp * 100) / 100,
+        tempSwing: Math.round(tempSwing * 100) / 100,
+        iceAge: !!climate.iceAgeActive,
+      };
+
+      // Regional food-base caches for the giant pressure (Fix A): the
+      // vegetation on the exact cells a herbivore group stands on is grazed
+      // down BY the group itself, so food abundance is judged on the whole
+      // region's vegetation, and carnivore food on regional prey numbers.
+      const regionVegSum = new Map();
+      const regionVegCnt = new Map();
+      for (let ci = 0; ci < world.N; ci++) {
+        const r = world.regionId[ci];
+        if (r >= 0 && world.elev[ci] >= climate.seaLevel) {
+          regionVegSum.set(r, (regionVegSum.get(r) || 0) + world.veg[ci]);
+          regionVegCnt.set(r, (regionVegCnt.get(r) || 0) + 1);
+        }
+      }
+      const regionVegMean = new Map();
+      for (const [r, s] of regionVegSum.entries()) regionVegMean.set(r, s / Math.max(1, regionVegCnt.get(r)));
+      this._regionVegMean = regionVegMean;
+
       // Count extant species per guild to prevent one guild from monopolizing all diversity slots
       const extantByGuild = {};
       for (const s of this.species) {
@@ -1537,6 +1658,15 @@
         grp.sCar += world.carrion[ci];
       }
 
+      // Regional prey abundance (for carnivore giant pressure, Fix A)
+      const regionPrey = new Map();
+      for (const g2 of groups.values()) {
+        if (g2.isMarine) continue;
+        if (g2.sp.guild === G.HERB || g2.sp.guild === G.SMALL || g2.sp.guild === G.GIANT) {
+          regionPrey.set(g2.reg, (regionPrey.get(g2.reg) || 0) + g2.members.length);
+        }
+      }
+      this._regionPrey = regionPrey;
       let speciatedThisCheck = 0;
 
       for (const [key, grp] of groups.entries()) {
@@ -1564,11 +1694,43 @@
 
         // Track Giant & Intelligent evolutionary pressure (ALWAYS runs even if extantCount is high!)
         if (!grp.isMarine && !isSmallIsland && (sp.guild === G.HERB || sp.guild === G.CARN)) {
-          const lushEnough = sp.guild === G.HERB ? meanVeg >= 0.09 : this._guildCounts[G.HERB] + this._guildCounts[G.GIANT] >= 80;
-          if (meanTemp >= 11.0 && !climate.iceAgeActive && lushEnough && mt.size >= 0.34) {
-            this.giantPressure[sp.id] = (this.giantPressure[sp.id] || 0) + 1.5 + Math.max(0, mt.size - 0.34) * 5.0;
+          // --- Giant pressure (Fix A, climate-coupled redesign) -------------
+          // The old rule required the *species mean* size >= 0.34, but in
+          // this ecosystem successful herbivores evolve relentlessly SMALLER
+          // (measured: the landfall herbivore collapses from 0.46 to ~0.08),
+          // so no size threshold on the standing population is ever met.
+          // Instead, pressure represents the sustained persistence of a
+          // thriving regional subpopulation under giant-favourable
+          // conditions: while the climate is warm AND stable AND the food
+          // base is rich AND the lineage is thriving, pressure accrues —
+          // faster when the subpopulation's large-bodied tail (top-quartile
+          // size) is already big, i.e. large individuals literally add up.
+          // Cooling, sharp climate swings, ice ages, impact winters and
+          // food-base collapse stop the drift and drain the pressure, so
+          // giants belong to long warm eras and vanish with them.
+          const cs = this._giantClimateScore || 0;
+          const regionVeg = grp.reg >= 0 ? (this._regionVegMean.get(grp.reg) || 0) : 0;
+          const foodRich =
+            sp.guild === G.HERB
+              ? regionVeg >= 0.10
+              : this._guildCounts[G.HERB] + this._guildCounts[G.GIANT] + this._guildCounts[G.SMALL] >= 100 ||
+                (this._regionPrey.get(grp.reg) || 0) >= 40;
+          let topQSize = 0;
+          if (n >= 4) {
+            const sizes = grp.members.map((m) => m.traits.size).sort((x, y) => y - x);
+            const qn = Math.max(1, Math.floor(n / 4));
+            let qSum = 0;
+            for (let qi = 0; qi < qn; qi++) qSum += sizes[qi];
+            topQSize = qSum / qn;
+          }
+          if (cs >= 0.45 && foodRich && n >= 10 && sp.count >= 50) {
+            const gain = cs * (1.0 + Math.max(0, topQSize - 0.25) * 4.0);
+            this.giantPressure[sp.id] = (this.giantPressure[sp.id] || 0) + gain;
           } else {
-            this.giantPressure[sp.id] = Math.max(0, (this.giantPressure[sp.id] || 0) - 0.4);
+            // Gentle decay in merely mediocre times; fast drain when the
+            // climate itself turns (low climate score / ice age / winter).
+            const drain = 0.35 + Math.max(0, 0.45 - cs) * 2.2;
+            this.giantPressure[sp.id] = Math.max(0, (this.giantPressure[sp.id] || 0) - drain);
           }
 
           if (meanTemp >= 7 && meanTemp <= 28 && !climate.iceAgeActive && mt.sociality >= 0.40) {
@@ -1577,6 +1739,10 @@
         }
 
         // 1. Check Giant Species emergence (Major Expansion 5 - warm, lush continents, never islands/cold!)
+        // Fix A + Fix C: emergence additionally requires the geological
+        // giant band (world age >= 4.0 billion years, clearly before the
+        // intelligence gate at 4.4 billion) and a currently suitable
+        // climate, so giants are creatures of long warm eras only.
         if (
           !grp.isMarine &&
           !isSmallIsland &&
@@ -1584,8 +1750,10 @@
           (extantByGuild[G.GIANT] || 0) < 3 &&
           this._guildCounts[G.GIANT] < 70 &&
           (this.giantPressure[sp.id] || 0) >= 8.0 &&
-          meanTemp >= 11.0 &&
-          (sp.guild === G.HERB ? meanVeg >= 0.09 : this._guildCounts[G.GIANT] >= 6 || this._guildCounts[G.HERB] >= 90)
+          ME.worldAgeYears(year) >= ME.WORLD_AGE_GIANT_GATE &&
+          (this._giantClimateScore || 0) >= 0.5 &&
+          meanTemp >= 11.5 &&
+          (sp.guild === G.HERB ? (grp.reg >= 0 ? (this._regionVegMean.get(grp.reg) || 0) : 0) >= 0.10 : this._guildCounts[G.GIANT] >= 6 || this._guildCounts[G.HERB] >= 90)
         ) {
           this.giantPressure[sp.id] = 0;
           const isGiantCarn = sp.guild === G.CARN;
@@ -1607,18 +1775,25 @@
             year,
             traits: giantTraits,
           });
-          const founders = grp.members.slice(0, Math.min(16, n));
+          // Founders are the largest-bodied members of the subpopulation:
+          // the giant lineage literally grows out of its large morph.
+          const founders = grp.members
+            .slice()
+            .sort((x, y) => y.traits.size - x.traits.size)
+            .slice(0, Math.min(22, n));
           for (const m of founders) {
             m.speciesId = newSp.id;
             m.guild = G.GIANT;
             m.traits.size = giantTraits.size;
-            m.maxAge = 32;
-            m.energy = 128;
+            m.maxAge = 36;
+            m.energy = 180;
           }
           const loc = world.getLocationNameForGuild(grp.sampleX, grp.sampleY, false);
           if (!this.milestones.giantFirst) {
             this.milestones.giantFirst = {
               year,
+              worldAge: Math.round(ME.worldAgeYears(year)),
+              worldAgeLabel: ME.worldAgeLabel(year),
               location: loc,
               name: newSp.name,
               temp: Math.round(meanTemp * 10) / 10,
@@ -1643,6 +1818,9 @@
         }
 
         // 2. Check Intelligent Species emergence (Major Expansion 6 - social terrestrial lineages after terrestrial/giant maturity!)
+        // Fix C: intelligence is additionally gated on the geological clock —
+        // it cannot emerge before the world is ~4.4 billion years old
+        // (~96% of Earth history), no matter how favourable conditions are.
         if (
           !grp.isMarine &&
           !isSmallIsland &&
@@ -1651,9 +1829,17 @@
           sp.guild !== G.INTELLIGENT &&
           this.milestones.landfall !== null &&
           year - this.milestones.landfall.year >= 650 &&
+          ME.worldAgeYears(year) >= ME.WORLD_AGE_INTELLIGENCE_GATE &&
           this._guildCounts[G.INTELLIGENT] === 0 &&
           (this.intelligentPressure[sp.id] || 0) >= 22 &&
-          rng.next() < 0.28
+          // Fix C/F reliability: the bare 0.28 roll left emergence to luck —
+          // candidate lineages typically go extinct or lose group eligibility
+          // within a few checks, so whole runs could pass 3,000 years with
+          // pressure far above threshold and no emergence (measured: top
+          // pressure 125.7, zero emergence). A lineage whose pressure reaches
+          // twice the threshold is "ripe" and emerges deterministically;
+          // marginal candidates keep the original stochastic roll.
+          (rng.next() < 0.28 || (this.intelligentPressure[sp.id] || 0) >= 44)
         ) {
           this.intelligentPressure[sp.id] = 0;
           const intelTraits = Object.assign({}, mt, {
@@ -1684,6 +1870,8 @@
           if (!this.milestones.intelligentFirst) {
             this.milestones.intelligentFirst = {
               year,
+              worldAge: Math.round(ME.worldAgeYears(year)),
+              worldAgeLabel: ME.worldAgeLabel(year),
               ancestorId: sp.id,
               ancestorName: sp.name,
               speciesId: newSp.id,
@@ -1835,6 +2023,7 @@
           speciatedThisCheck++;
         }
       }
+
     }
 
     /**
@@ -2190,7 +2379,7 @@
           const ddy = a.y - k.y;
           if (ddx * ddx + ddy * ddy <= killRad2) {
             a.alive = false;
-            this.recordDeath(a.speciesId, 'disaster');
+            this.recordDeath(a.speciesId, 'disaster', a);
             k.kills++;
             if (k.behavior === 'predator') k.hp = Math.min(k.maxHp, k.hp + 0.35);
           }
@@ -2329,6 +2518,7 @@
         radiationBoostYears: this.radiationBoostYears,
         giantPressure: Object.assign({}, this.giantPressure),
         intelligentPressure: Object.assign({}, this.intelligentPressure),
+        tempTrail: this._tempTrail.slice(),
         milestones: JSON.parse(JSON.stringify(this.milestones)),
         totalEpidemics: this.totalEpidemics,
         landBridgeMigrations: this.landBridgeMigrations.slice(-60),
@@ -2388,6 +2578,7 @@
       this.radiationBoostYears = data.radiationBoostYears || 0;
       this.giantPressure = Object.assign({}, data.giantPressure || {});
       this.intelligentPressure = Object.assign({}, data.intelligentPressure || {});
+      this._tempTrail = (data.tempTrail || []).slice(-10);
       if (data.milestones) this.milestones = JSON.parse(JSON.stringify(data.milestones));
       this.totalEpidemics = data.totalEpidemics || 0;
       this.landBridgeMigrations = (data.landBridgeMigrations || []).slice();

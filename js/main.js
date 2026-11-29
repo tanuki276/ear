@@ -23,6 +23,7 @@
     let tickAccum = 0;
     let uiTimer = 0;
     let renderSkip = 0;
+    let chartSkip = 0;
     let autoSaveYear = sim.year;
     let slowFrames = 0;
 
@@ -35,21 +36,25 @@
 
       if (sp > 0) {
         if (sp >= 64) {
-          // 64x Ultra-fast non-blocking batch mode: compute multi-year burst within ~26ms budget per frame!
-          // Skips intermediate rendering so actual throughput hits 64+ years/sec even on mobile without locking UI.
-          const budgetMs = 26;
+          // 64x batch mode (Fix 2): the previous 26ms budget + frequent full
+          // renders + full UI syncs starved the simulation (~8 years/sec).
+          // Now: a larger per-frame compute budget, a much higher tick cap,
+          // rendering only every 10th frame, light UI syncs (charts skipped
+          // on alternate syncs) and sparser auto-saves, so the effective
+          // throughput approaches the raw stepYears batch rate.
+          const budgetMs = 42;
           let ran = 0;
-          const targetMaxTicks = 96; // up to 8 years per frame slice
+          const targetMaxTicks = 288; // up to 24 years per frame slice
           while (ran < targetMaxTicks && performance.now() - tStart < budgetMs) {
             sim.stepTick();
             ran++;
           }
           renderSkip++;
         } else if (sp >= 32) {
-          // 32x High-speed batch mode (~20ms frame budget, renders every 3rd frame)
-          const budgetMs = 20;
+          // 32x batch mode (Fix 2): same treatment, slightly smaller budget.
+          const budgetMs = 34;
           let ran = 0;
-          const targetMaxTicks = 48; // up to 4 years per frame slice
+          const targetMaxTicks = 144; // up to 12 years per frame slice
           while (ran < targetMaxTicks && performance.now() - tStart < budgetMs) {
             sim.stepTick();
             ran++;
@@ -75,8 +80,8 @@
 
       sim.events.updateVFX(dt);
 
-      // Render canvas every frame at <=16x, every 3rd frame at 32x, every 6th frame at 64x
-      const shouldRender = sp < 32 || (sp === 32 && renderSkip % 3 === 0) || (sp >= 64 && renderSkip % 6 === 0);
+      // Render canvas every frame at <=16x, every 5th frame at 32x, every 10th frame at 64x (Fix 2)
+      const shouldRender = sp < 32 || (sp === 32 && renderSkip % 5 === 0) || (sp >= 64 && renderSkip % 10 === 0);
       if (shouldRender) {
         renderer.render(sim, dt);
       }
@@ -93,11 +98,15 @@
       }
 
       uiTimer += dt;
-      const uiInterval = sp >= 64 ? 0.35 : 0.28;
+      const uiInterval = sp >= 32 ? 0.6 : 0.28;
       if (uiTimer >= uiInterval) {
         uiTimer = 0;
-        ui.syncAll(false);
-        const saveStep = sp >= 32 ? 25 : 10;
+        // At high speed, alternate syncs are "light" (charts skipped) so the
+        // DOM/chart work cannot starve the simulation loop (Fix 2). The
+        // header numbers and lists still refresh every sync.
+        chartSkip++;
+        ui.syncAll(false, sp >= 32 && chartSkip % 2 === 0);
+        const saveStep = sp >= 64 ? 100 : sp >= 32 ? 50 : 10;
         if (sim.year - autoSaveYear >= saveStep) {
           autoSaveYear = sim.year;
           ME.Storage.saveAuto(sim);
@@ -122,6 +131,18 @@
     global.__EARTH__ = {
       getYear() {
         return sim.year;
+      },
+      getWorldAge() {
+        return {
+          tickYear: sim.year,
+          tickInYear: sim.tickInYear,
+          worldAgeYears: Math.round(sim.getWorldAgeYears()),
+          worldAgeLabel: sim.getWorldAgeLabel(),
+          bioEra: sim.bioEra,
+        };
+      },
+      getGiantClimate() {
+        return sim.eco._giantClimateInfo || null;
       },
       getSeed() {
         return sim.seed;
