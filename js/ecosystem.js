@@ -300,6 +300,19 @@
     }
 
     isPreyFor(hunterGuild, hunterDiet, preyGuild) {
+      // Memoized (Fix B support): this is a pure function of its three
+      // arguments and is called for every nearby agent pair every tick.
+      // The cache changes no result and consumes no RNG.
+      if (!this._preyCache) this._preyCache = new Map();
+      const ck = hunterGuild + '|' + hunterDiet + '|' + preyGuild;
+      const cached = this._preyCache.get(ck);
+      if (cached !== undefined) return cached;
+      const result = this._isPreyForRaw(hunterGuild, hunterDiet, preyGuild);
+      this._preyCache.set(ck, result);
+      return result;
+    }
+
+    _isPreyForRaw(hunterGuild, hunterDiet, preyGuild) {
       if (hunterGuild === G.FISH) return preyGuild === G.ZOOPLANKTON;
       if (hunterGuild === G.MPRED) return preyGuild === G.FISH || preyGuild === G.ZOOPLANKTON;
       if (hunterGuild === G.CARN) {
@@ -698,10 +711,11 @@
           //  (1) Prey switching: as total terrestrial prey falls, hunting
           //      efficiency collapses toward zero and the band lives by
           //      gathering instead (steep scarcity dilution, near-zero floor).
-          //  (2) Rare-prey protection: a species down to a few dozen
-          //      individuals is not worth chasing — hunters leave it alone
-          //      unless literally starving, so intelligence alone rarely
-          //      delivers the finishing blow.
+          //  (2) Rare-prey protection: hunting profitability scales with
+          //      the target species' abundance (see speciesFactor below),
+          //      so a species down to a few dozen individuals is almost
+          //      never worth taking and intelligence alone rarely delivers
+          //      the finishing blow.
           //  (3) Own-density dependence: the more intelligent hunters there
           //      are, the less each one gains (interference / territorial
           //      division), and their breeding threshold rises (below).
@@ -722,10 +736,25 @@
                 const intelCrowd = ME.clamp(1.12 - (this._guildCounts[G.INTELLIGENT] || 0) / 500, 0.55, 1.0);
                 const k2 = 2.0;
                 const densF = (localPreyCount * localPreyCount) / (localPreyCount * localPreyCount + k2);
-                const huntProb = ME.clamp(0.32 * coopBonus * (sp.techStage >= 2 ? 1.15 : 1.0), 0.15, 0.50) * densF * sparseDil * intelCrowd;
+                // Per-species profitability (Fix F, second pass — measured
+                // failure of the first pass: the starvation override on
+                // rare-prey protection switched protection OFF exactly when
+                // prey got scarce, and prey populations were hunted to
+                // absolute zero and stayed there for 2,000 years). Optimal
+                // foraging is now per prey SPECIES: encounter profitability
+                // scales with that species' total abundance, so a rare
+                // species is almost never worth taking and hunters
+                // effectively switch to abundant prey or gathering. There is
+                // no hunger override — a starving band gathers, it does not
+                // finish off the last members of a rare species.
                 const preySp = this.speciesMap.get(prey.speciesId);
-                const rarePrey = preySp && preySp.count > 0 && preySp.count < 30 && a.energy >= 30;
-                if (!rarePrey && rng.next() < huntProb) {
+                const speciesFactor = preySp ? ME.clamp(preySp.count / 200, 0.02, 1.0) : 1.0;
+                // Base rate also lowered (0.32 -> 0.18, cap 0.50 -> 0.32):
+                // intelligent bands are omnivores whose staple is gathering;
+                // even against abundant prey the first-pass kill rate erased
+                // mid-size herbivore species within decades of emergence.
+                const huntProb = ME.clamp(0.18 * coopBonus * (sp.techStage >= 2 ? 1.15 : 1.0), 0.08, 0.32) * densF * sparseDil * intelCrowd * speciesFactor;
+                if (rng.next() < huntProb) {
                   prey.alive = false;
                   this.recordDeath(prey.speciesId, 'predation', prey);
                   const preyCi = ME.clampY(Math.floor(prey.y)) * W + ME.wrapX(Math.floor(prey.x));
@@ -760,7 +789,7 @@
           }
 
           // Stage 3 (Fire use): occasional escaped fire in dry forests!
-          if (sp.techStage >= 3 && world.veg[ci] > 0.36 && world.moisture[ci] < 0.44 && world.fire[ci] === 0 && rng.next() < 0.0012) {
+          if (sp.techStage >= 3 && world.veg[ci] > 0.36 && world.moisture[ci] < 0.38 && world.fire[ci] === 0 && rng.next() < 0.0005) {
             world.fire[ci] = 0.85;
           }
 

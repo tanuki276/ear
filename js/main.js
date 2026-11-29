@@ -31,34 +31,23 @@
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
 
+      // Keep the high-speed simulation pump alive (see pump below).
+      if (sim.speed >= 32 && pumpTimer === null) {
+        pumpTimer = setTimeout(pump, 0);
+      }
+
       const tStart = performance.now();
       const sp = sim.speed;
 
       if (sp > 0) {
-        if (sp >= 64) {
-          // 64x batch mode (Fix 2): the previous 26ms budget + frequent full
-          // renders + full UI syncs starved the simulation (~8 years/sec).
-          // Now: a larger per-frame compute budget, a much higher tick cap,
-          // rendering only every 10th frame, light UI syncs (charts skipped
-          // on alternate syncs) and sparser auto-saves, so the effective
-          // throughput approaches the raw stepYears batch rate.
-          const budgetMs = 42;
-          let ran = 0;
-          const targetMaxTicks = 288; // up to 24 years per frame slice
-          while (ran < targetMaxTicks && performance.now() - tStart < budgetMs) {
-            sim.stepTick();
-            ran++;
-          }
-          renderSkip++;
-        } else if (sp >= 32) {
-          // 32x batch mode (Fix 2): same treatment, slightly smaller budget.
-          const budgetMs = 34;
-          let ran = 0;
-          const targetMaxTicks = 144; // up to 12 years per frame slice
-          while (ran < targetMaxTicks && performance.now() - tStart < budgetMs) {
-            sim.stepTick();
-            ran++;
-          }
+        if (sp >= 32) {
+          // 32x/64x batch mode (Fix 2, second pass): the simulation is NOT
+          // stepped here. requestAnimationFrame is throttled by vsync and
+          // by the frame's own cost (measured: ~10 callbacks/sec headless,
+          // 51% sim duty cycle, 12-17 years/sec). A setTimeout pump (below)
+          // owns stepping at these speeds and runs back-to-back batches;
+          // this rAF loop only renders and syncs the UI, which also keeps
+          // "on pause, the latest state is drawn" intact.
           renderSkip++;
         } else {
           // 1x, 4x, 16x smooth realtime rates
@@ -114,6 +103,42 @@
       }
 
       requestAnimationFrame(frame);
+    }
+
+    // Simulation pump for 32x/64x (Fix 2, second pass): runs stepTick in
+    // ~80ms batches chained through a MessageChannel, independent of the
+    // rAF rate, so the sim stays busy ~95% of wall time instead of waiting
+    // for vsync. MessageChannel yields are not subject to the nested
+    // setTimeout clamp (measured ~12ms lost per setTimeout(0) hop under
+    // headless Chrome). The chain stops by itself as soon as the speed
+    // drops below 32x (the rAF loop then owns stepping again at <=16x,
+    // and renders every frame, so pausing still shows the exact latest
+    // state). frame() restarts the pump whenever it observes speed >= 32
+    // with no pump running.
+    let pumpTimer = null;
+    const pumpChannel = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
+    function pump() {
+      if (sim.speed < 32) {
+        pumpTimer = null;
+        return;
+      }
+      const t0 = performance.now();
+      const budgetMs = sim.speed >= 64 ? 80 : 60;
+      while (performance.now() - t0 < budgetMs) {
+        sim.stepTick();
+      }
+      if (pumpChannel) {
+        pumpTimer = 1; // sentinel: chain alive
+        pumpChannel.port2.postMessage(0);
+      } else {
+        pumpTimer = setTimeout(pump, 0);
+      }
+    }
+    if (pumpChannel) {
+      pumpChannel.port1.onmessage = () => {
+        if (pumpTimer !== null && sim.speed >= 32) pump();
+        else pumpTimer = null;
+      };
     }
 
     window.addEventListener('beforeunload', () => ME.Storage.saveAuto(sim));
