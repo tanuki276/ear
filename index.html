@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>TERRA-MINIMA | ミニ地球 生態系観測シミュレーター</title>
+  <meta name="description" content="ミニ地球の気候・進化・生態系・天変地異を観測・実験する科学シミュレーター・コンソール。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+JP:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app" class="console-shell">
+    <!-- TOP TELEMETRY INSTRUMENT BAR -->
+    <header class="top-bar" role="banner">
+      <div class="brand-block">
+        <h1 class="sys-title">TERRA-MINIMA</h1>
+        <span class="sys-sub">生態系観測コンソール</span>
+      </div>
+
+      <div class="telemetry-strip" aria-label="全球観測計器">
+        <div class="metric-cell metric-time">
+          <span class="m-label">観測年</span>
+          <div class="metric-time-row">
+            <span class="m-val mono" id="val-year">Y 0000</span>
+            <span class="m-sub mono" id="val-season">春・昼</span>
+          </div>
+        </div>
+        <div class="metric-cell">
+          <span class="m-label">平均気温</span>
+          <span class="m-val mono" id="val-temp">+14.5°C</span>
+        </div>
+        <div class="metric-cell">
+          <span class="m-label">降水指数</span>
+          <span class="m-val mono" id="val-precip">100%</span>
+        </div>
+        <div class="metric-cell hide-sm">
+          <span class="m-label">海面変位</span>
+          <span class="m-val mono" id="val-sealevel">+0.0m</span>
+        </div>
+        <div class="metric-cell hide-md">
+          <span class="m-label">大気CO2</span>
+          <span class="m-val mono" id="val-co2">280ppm</span>
+        </div>
+        <div class="metric-cell hide-md">
+          <span class="m-label">多様性 H'</span>
+          <span class="m-val mono" id="val-diversity">1.17</span>
+        </div>
+        <div class="metric-cell hide-sm">
+          <span class="m-label">総個体数</span>
+          <span class="m-val mono" id="val-agents">680</span>
+        </div>
+      </div>
+
+      <div class="time-controls" role="group" aria-label="時間進行制御">
+        <button class="ctrl-btn speed-btn" data-speed="0" id="btn-speed-0" title="停止">停止</button>
+        <button class="ctrl-btn speed-btn active" data-speed="1" id="btn-speed-1" title="1倍速">1x</button>
+        <button class="ctrl-btn speed-btn" data-speed="4" id="btn-speed-4" title="4倍速">4x</button>
+        <button class="ctrl-btn speed-btn" data-speed="16" id="btn-speed-16" title="16倍速">16x</button>
+        <span class="ctrl-sep"></span>
+        <button class="ctrl-btn" id="btn-save-modal" title="保存・読込・エクスポート">保存</button>
+        <button class="ctrl-btn danger-outline" id="btn-reset" title="初期世界へリセット">初期化</button>
+      </div>
+    </header>
+
+    <!-- MAIN OBSERVATORY WORKSPACE -->
+    <main class="workspace">
+      <!-- LEFT INSTRUMENT RAIL: TOOLS & DISPLAY LAYERS -->
+      <aside class="rail-left" id="panel-tools" aria-label="介入ツールと表示レイヤー">
+        <section class="panel-sec">
+          <div class="sec-head">
+            <span class="sec-title">観測・介入操作</span>
+            <span class="sec-code mono" id="active-tool-code">OBS</span>
+          </div>
+
+          <div class="tool-grid" id="tool-list">
+            <button class="tool-btn active" data-tool="inspect" id="tool-inspect">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><line x1="9" y1="1.5" x2="9" y2="4.5"/><line x1="9" y1="13.5" x2="9" y2="16.5"/><line x1="1.5" y1="9" x2="4.5" y2="9"/><line x1="13.5" y1="9" x2="16.5" y2="9"/></svg>
+              <span>観察</span>
+            </button>
+
+            <button class="tool-btn" data-tool="meteor" id="tool-meteor">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="6.5" cy="11.5" r="3.5"/><line x1="9.5" y1="8.5" x2="15.5" y2="2.5"/><line x1="6.5" y1="7" x2="12" y2="2"/><line x1="11" y1="11.5" x2="16" y2="6.5"/></svg>
+              <span>隕石</span>
+            </button>
+
+            <button class="tool-btn" data-tool="rain" id="tool-rain">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.5a3 3 0 0 1 .4-5.9A4.2 4.2 0 0 1 13 4.8a2.5 2.5 0 0 1 .5 4.7H4.5z"/><line x1="6" y1="12" x2="5" y2="15.5"/><line x1="9.5" y1="12" x2="8.5" y2="15.5"/><line x1="13" y1="12" x2="12" y2="15.5"/></svg>
+              <span>雨・洪水</span>
+            </button>
+
+            <button class="tool-btn" data-tool="drought" id="tool-drought">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="6.5" r="2.8"/><line x1="9" y1="1.5" x2="9" y2="2.5"/><line x1="4" y1="6.5" x2="5" y2="6.5"/><line x1="13" y1="6.5" x2="14" y2="6.5"/><polyline points="2.5,14 6,12 9.5,14.5 13,12.5 15.5,14"/></svg>
+              <span>干ばつ</span>
+            </button>
+
+            <button class="tool-btn" data-tool="kaiju" id="tool-kaiju">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 14.5h3l1-3.5 3 0.5 1 3h3"/><path d="M5 11l1.5-5.5 3-2 3 1.5-1 2.5 2.5 1-2.5 2.5"/><polyline points="4.5,6 6.2,4.2 7.5,5.5"/></svg>
+              <span>怪獣降臨</span>
+            </button>
+
+            <button class="tool-btn" data-tool="volcano" id="tool-volcano">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><polygon points="2.5,15 7,7 11,7 15.5,15"/><path d="M8.2 7c0-1.8-.8-2.6-2-3.2"/><path d="M9.8 7c0-2 1-3 2.4-3.5"/><line x1="9" y1="7" x2="9" y2="2.5"/></svg>
+              <span>火山噴火</span>
+            </button>
+
+            <button class="tool-btn" data-tool="fire" id="tool-fire">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><polyline points="10.5,2 5.5,9.5 9.5,9.5 7.5,16 12.5,8.5 8.5,8.5 10.5,2"/></svg>
+              <span>落雷・火</span>
+            </button>
+
+            <button class="tool-btn" data-tool="reintroduce" id="tool-reintroduce">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><line x1="9" y1="6" x2="9" y2="12"/><line x1="6" y1="9" x2="12" y2="9"/></svg>
+              <span>再導入</span>
+            </button>
+          </div>
+
+          <!-- Context sub-controls for selected tool -->
+          <div class="tool-sub" id="sub-meteor" hidden>
+            <div class="sub-label">衝突規模（地図長押し可）</div>
+            <div class="seg-group" id="meteor-power-group">
+              <button class="seg-btn" data-power="1">小</button>
+              <button class="seg-btn active" data-power="2">中</button>
+              <button class="seg-btn" data-power="3">大</button>
+            </div>
+          </div>
+
+          <div class="tool-sub" id="sub-reintroduce" hidden>
+            <div class="sub-label">放流対象種</div>
+            <select id="reintro-species-select" class="console-select" aria-label="再導入する種を選択"></select>
+          </div>
+
+          <!-- Global climate interventions -->
+          <div class="climate-actions">
+            <button class="action-btn" id="btn-ice-age">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="9" y1="2" x2="9" y2="16"/><line x1="2.9" y1="5.5" x2="15.1" y2="12.5"/><line x1="15.1" y1="5.5" x2="2.9" y2="12.5"/></svg>
+              <span id="lbl-ice-age">氷河期を開始</span>
+            </button>
+            <button class="action-btn" id="btn-warming">
+              <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 11V3.5a1.5 1.5 0 0 1 3 0V11a3 3 0 1 1-3 0z"/><line x1="4" y1="6" x2="6.5" y2="6"/><line x1="4" y1="9" x2="6.5" y2="9"/></svg>
+              <span>温暖化介入 (+CO2)</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- MAP LAYER SWITCHER -->
+        <section class="panel-sec">
+          <div class="sec-head">
+            <span class="sec-title">表示レイヤー</span>
+            <span class="sec-code mono">96×64</span>
+          </div>
+          <div class="layer-list" id="layer-list">
+            <button class="layer-btn active" data-layer="normal" id="layer-normal">通常地形・生態</button>
+            <button class="layer-btn" data-layer="temp" id="layer-temp">気温分布 (°C)</button>
+            <button class="layer-btn" data-layer="moisture" id="layer-moisture">湿度分布 (%)</button>
+            <button class="layer-btn" data-layer="veg" id="layer-veg">植生・基礎生産</button>
+            <button class="layer-btn" data-layer="biota" id="layer-biota">生物分布密度</button>
+          </div>
+
+          <div class="overlay-toggles">
+            <label class="chk-row"><input type="checkbox" id="chk-markers" checked /><span>年代記マーカー</span></label>
+            <label class="chk-row"><input type="checkbox" id="chk-currents" /><span>海流ベクトル</span></label>
+          </div>
+        </section>
+
+        <!-- PLANETARY STATUS SUMMARY -->
+        <section class="panel-sec status-summary">
+          <div class="sec-head">
+            <span class="sec-title">地球諸元</span>
+            <span class="sec-code mono" id="val-seed-short">S:20260419</span>
+          </div>
+          <dl class="kv-grid mono">
+            <dt>現存種 / 絶滅</dt><dd id="stat-sp-ratio">4 / 0</dd>
+            <dt>氷床被覆率</dt><dd id="stat-ice">0.0%</dd>
+            <dt>平均植生量</dt><dd id="stat-veg">0.00</dd>
+            <dt>自然火災 / 疫病</dt><dd id="stat-hazards">0 / 0</dd>
+            <dt>大陸間移動</dt><dd id="stat-migrations">0件</dd>
+            <dt>描画品質</dt><dd id="stat-perf">標準</dd>
+          </dl>
+        </section>
+      </aside>
+
+      <!-- CENTER VIEWPORT: MINI-EARTH MAP -->
+      <section class="viewport-center" aria-label="ミニ地球観測マップ">
+        <div class="map-stage" id="map-stage">
+          <canvas id="earth-canvas"></canvas>
+          <div class="ice-age-banner mono" id="ice-age-banner" hidden>氷河期進行中 // GLACIAL EPOCH</div>
+        </div>
+        <div class="cell-telemetry mono" id="cell-telemetry">
+          座標 [--, --] | 地図上をタップして観測または介入
+        </div>
+      </section>
+
+      <!-- RIGHT CONSOLE RAIL: CHRONICLE / SPECIES & PHYLOGENY / INSPECTOR -->
+      <aside class="rail-right" id="panel-right" aria-label="観測記録と種情報">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn active" data-tab="chronicle" role="tab" aria-selected="true">年代記</button>
+          <button class="tab-btn" data-tab="species" role="tab" aria-selected="false">種・系統樹</button>
+          <button class="tab-btn" data-tab="inspector" role="tab" aria-selected="false">個体観測</button>
+        </div>
+
+        <!-- TAB 1: CHRONICLE -->
+        <div class="tab-pane active" id="tab-chronicle" role="tabpanel">
+          <div class="chronicle-list" id="chronicle-list"></div>
+        </div>
+
+        <!-- TAB 2: SPECIES & PHYLOGENETIC TREE -->
+        <div class="tab-pane" id="tab-species" role="tabpanel">
+          <div class="phylo-box">
+            <div class="sub-head">
+              <span>系統樹（分化・絶滅履歴）</span>
+              <span class="mono" id="phylo-count">4種</span>
+            </div>
+            <div class="phylo-canvas-wrap">
+              <canvas id="phylo-canvas"></canvas>
+            </div>
+          </div>
+          <div class="species-list" id="species-list"></div>
+        </div>
+
+        <!-- TAB 3: INDIVIDUAL / MARKER INSPECTOR -->
+        <div class="tab-pane" id="tab-inspector" role="tabpanel">
+          <div class="inspector-body" id="inspector-body">
+            <div class="empty-note">マップ上の生物個体、または年代記マーカーをタップすると詳細形質と記録を表示します。</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- BOTTOM TELEMETRY CHARTS STRIP -->
+    <section class="bottom-charts" id="panel-charts" aria-label="個体数と気候の時系列グラフ">
+      <div class="chart-pane">
+        <div class="chart-head">
+          <span class="sec-title">個体数推移（直近260年）</span>
+          <div class="seg-group compact" id="pop-mode-group">
+            <button class="seg-btn active" data-popmode="guild">栄養段階別</button>
+            <button class="seg-btn" data-popmode="species">種別重ね描</button>
+          </div>
+        </div>
+        <div class="chart-canvas-wrap">
+          <canvas id="pop-canvas"></canvas>
+        </div>
+      </div>
+
+      <div class="chart-pane">
+        <div class="chart-head">
+          <span class="sec-title">気候・海面・多様性推移</span>
+          <span class="sec-code mono">T(°C) / Sea(m) / CO2 / H'</span>
+        </div>
+        <div class="chart-canvas-wrap">
+          <canvas id="climate-canvas"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- MOBILE BOTTOM DRAWER NAVIGATION (<= 860px) -->
+    <nav class="mobile-nav" id="mobile-nav" aria-label="モバイルパネル切替">
+      <button class="mnav-btn" data-mpanel="tools">操作</button>
+      <button class="mnav-btn" data-mpanel="charts">グラフ</button>
+      <button class="mnav-btn" data-mpanel="chronicle">年代記</button>
+      <button class="mnav-btn" data-mpanel="species">種・系統</button>
+      <button class="mnav-btn" data-mpanel="inspector">観測</button>
+      <button class="mnav-btn mnav-collapse" id="btn-mobile-collapse">畳む</button>
+    </nav>
+  </div>
+
+  <!-- SAVE / LOAD / SEED / EXPORT MODAL -->
+  <div class="modal-backdrop" id="save-modal" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h2 id="modal-title">世界データ管理・シード設定</h2>
+        <button class="ctrl-btn" id="btn-modal-close">閉じる</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-sec">
+          <div class="sub-label">名前を付けてスロット保存</div>
+          <div class="row-input">
+            <input type="text" id="input-slot-name" class="console-input" placeholder="例: 氷河期直前_Y120" maxlength="40" />
+            <button class="ctrl-btn" id="btn-save-slot">保存</button>
+          </div>
+          <div class="slot-list" id="slot-list"></div>
+        </div>
+
+        <div class="modal-sec">
+          <div class="sub-label">JSON エクスポート / インポート</div>
+          <div class="row-actions">
+            <button class="ctrl-btn" id="btn-export-json">JSON 書き出し</button>
+            <label class="ctrl-btn file-btn">JSON 読み込み<input type="file" id="input-import-json" accept=".json,application/json" hidden /></label>
+          </div>
+        </div>
+
+        <div class="modal-sec">
+          <div class="sub-label">乱数シード指定で世界を再生成</div>
+          <div class="row-input">
+            <input type="text" id="input-seed" class="console-input mono" placeholder="シード値（数値または文字列）" />
+            <button class="ctrl-btn danger-outline" id="btn-apply-seed">シード生成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts in dependency order (works via both HTTP relative paths and file://) -->
+  <script defer src="./js/prng.js"></script>
+  <script defer src="./js/constants.js"></script>
+  <script defer src="./js/world.js"></script>
+  <script defer src="./js/climate.js"></script>
+  <script defer src="./js/ecosystem.js"></script>
+  <script defer src="./js/events.js"></script>
+  <script defer src="./js/simulation.js"></script>
+  <script defer src="./js/storage.js"></script>
+  <script defer src="./js/renderer.js"></script>
+  <script defer src="./js/charts.js"></script>
+  <script defer src="./js/ui.js"></script>
+  <script defer src="./js/main.js"></script>
+</body>
+</html>
