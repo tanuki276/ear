@@ -7,7 +7,8 @@
     constructor(rng, tectonics = null) {
       this.W = ME.GRID_W;
       this.H = ME.GRID_H;
-      this.N = ME.CELL_COUNT;
+      this.N = this.W * this.H;
+      ME.CELL_COUNT = this.N;
 
       // Primary terrain & climate grids
       this.elev = new Float32Array(this.N);       // -1.0 .. +1.0
@@ -18,6 +19,8 @@
       this.fertility = new Float32Array(this.N);  // 0.2 .. 2.0
       this.plankton = new Float32Array(this.N);   // 0 .. 1 marine biomass
       this.carrion = new Float32Array(this.N);    // 0 .. 3 decomposing carcass biomass for scavengers
+      this.carrionFreshness = new Float32Array(this.N); // 0 .. 1 freshness (Improvement 14)
+      this.insectDensity = new Float32Array(this.N);    // 0 .. 1 background insect/microbe layer (Improvement 12)
       this.upwelling = new Float32Array(this.N);  // 0 .. 1 ocean nutrient current intensity
       this.currentX = new Float32Array(this.N);
       this.currentY = new Float32Array(this.N);
@@ -33,9 +36,11 @@
       this.islandMask = new Uint16Array(this.N);  // volcanic hotspot island ID (0 = none)
       this.regionId = new Int16Array(this.N);     // connected land mass ID (-1 = ocean)
       this.baseRegionId = new Int16Array(this.N); // baseline continent ID for migration tracking
+      this.marineRegionId = new Int16Array(this.N); // connected ocean/inland-sea basin ID (-1 = land)
 
       this.regionNames = {};
       this.regionSizes = {};
+      this.marineRegionSizes = {};
       this.baseRegionNames = {};
       this.baseRegionSizes = {};
       this.landCount = 0;
@@ -59,6 +64,8 @@
       this.veg.fill(0);
       this.vegStage.fill(0);
       this.carrion.fill(0);
+      this.carrionFreshness.fill(0);
+      this.insectDensity.fill(0);
       this.burnTimer.fill(0);
       this.floodTimer.fill(0);
       this.rainBoost.fill(0);
@@ -67,6 +74,7 @@
       this.volcanoMask.fill(0);
       this.islandMask.fill(0);
       this.snowCover.fill(0);
+      this.marineRegionId.fill(-1);
 
       if (tectonics) {
         tectonics.init(this, rng);
@@ -228,11 +236,86 @@
         this.baseRegionNames = Object.assign({}, this.regionNames);
         this.baseRegionSizes = Object.assign({}, this.regionSizes);
       }
+
+      // Connected marine basin flood-fill (Improvement 12: inland sea / ancient lake isolation)
+      const mreg = this.marineRegionId;
+      mreg.fill(-1);
+      const mSizes = [];
+      let mNext = 0;
+      for (let i = 0; i < N; i++) {
+        if (mreg[i] !== -1 || this.elev[i] >= seaLevel) continue;
+        const id = mNext++;
+        let qh = 0;
+        let qt = 0;
+        queue[qt++] = i;
+        mreg[i] = id;
+        let cnt = 0;
+        while (qh < qt) {
+          const cur = queue[qh++];
+          const cx = cur % W;
+          const cy = (cur - cx) / W;
+          cnt++;
+          const n1 = cy * W + ((cx + 1) % W);
+          const n2 = cy * W + ((cx + W - 1) % W);
+          if (mreg[n1] === -1 && this.elev[n1] < seaLevel) {
+            mreg[n1] = id;
+            queue[qt++] = n1;
+          }
+          if (mreg[n2] === -1 && this.elev[n2] < seaLevel) {
+            mreg[n2] = id;
+            queue[qt++] = n2;
+          }
+          if (cy > 0) {
+            const n3 = (cy - 1) * W + cx;
+            if (mreg[n3] === -1 && this.elev[n3] < seaLevel) {
+              mreg[n3] = id;
+              queue[qt++] = n3;
+            }
+          }
+          if (cy < H - 1) {
+            const n4 = (cy + 1) * W + cx;
+            if (mreg[n4] === -1 && this.elev[n4] < seaLevel) {
+              mreg[n4] = id;
+              queue[qt++] = n4;
+            }
+          }
+        }
+        mSizes.push(cnt);
+      }
+      // Remap marine IDs so 0 is always the largest main ocean, >=1 are isolated inland seas/lakes
+      const mOrder = mSizes.map((sz, id) => ({ id, sz })).sort((a, b) => b.sz - a.sz);
+      const remap = new Int16Array(mNext);
+      this.marineRegionSizes = {};
+      for (let k = 0; k < mOrder.length; k++) {
+        remap[mOrder[k].id] = k;
+        this.marineRegionSizes[k] = mOrder[k].sz;
+      }
+      if (mNext > 0) {
+        for (let i = 0; i < N; i++) {
+          if (mreg[i] >= 0) mreg[i] = remap[mreg[i]];
+        }
+      }
+    }
+
+    getMarineZone(ci, seaLevel) {
+      const t = this.temp[ci];
+      const e = this.elev[ci];
+      if (t < 4.0) return 'polar_sea';
+      if (e < seaLevel - 0.34) return 'deep_sea';
+      if (e >= seaLevel - 0.16) return 'shallow_sea';
+      return 'pelagic';
     }
 
     getOceanSectorName(x, y) {
       const cx = ME.wrapX(Math.floor(x));
       const cy = ME.clampY(Math.floor(y));
+      const i = cy * this.W + cx;
+      const mrid = this.marineRegionId[i];
+      if (mrid > 0) {
+        const msz = this.marineRegionSizes[mrid] || 0;
+        if (msz > 0 && msz <= 45) return `古代湖-${mrid}`;
+        if (msz > 0 && msz < this.N * 0.14) return `内海-${mrid}`;
+      }
       const ns = cy < this.H * 0.33 ? '北' : cy > this.H * 0.67 ? '南' : '赤道';
       const ew = cx < this.W * 0.5 ? '西' : '東';
       return `${ns}${ew}海域`;
@@ -298,6 +381,8 @@
         fertility: toArr(this.fertility, 2),
         plankton: toArr(this.plankton, 3),
         carrion: toArr(this.carrion, 2),
+        carrionFreshness: toArr(this.carrionFreshness, 2),
+        insectDensity: toArr(this.insectDensity, 2),
         snowCover: toArr(this.snowCover, 2),
         fire: toArr(this.fire, 2),
         burnTimer: toArr(this.burnTimer, 1),
@@ -320,6 +405,8 @@
       this.fertility.set(data.fertility);
       this.plankton.set(data.plankton);
       if (data.carrion) this.carrion.set(data.carrion);
+      if (data.carrionFreshness) this.carrionFreshness.set(data.carrionFreshness);
+      if (data.insectDensity) this.insectDensity.set(data.insectDensity);
       this.snowCover.set(data.snowCover);
       this.fire.set(data.fire);
       this.burnTimer.set(data.burnTimer);

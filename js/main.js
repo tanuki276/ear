@@ -235,13 +235,27 @@
           techStage: s.techStage,
           parentId: s.parentId,
           originYear: s.originYear,
+          generation: s.generation || 0,
+          originBiome: s.originBiome,
+          originLocationName: s.originLocationName || '',
+          isRelic: !!s.isRelic,
+          mutualismWith: s.mutualismWith || null,
+          domesticatedBy: s.domesticatedBy || null,
+          domesticatedSpecies: s.domesticatedSpecies || null,
           extinctYear: s.extinctYear,
           extinctCause: s.extinctCause,
           count: s.count,
           peakCount: s.peakCount,
           color: s.color,
+          birthIntervalSum: s.birthIntervalSum || 0,
+          birthIntervalCount: s.birthIntervalCount || 0,
+          baseTraits: Object.assign({}, s.baseTraits),
           meanTraits: Object.assign({}, s.meanTraits),
+          deathCauses: Object.assign({}, s.deathCauses),
         }));
+      },
+      getGuildGaps() {
+        return sim.eco.getGuildGapsSummary(sim.year);
       },
       getExtinctSpecies() {
         return sim.eco.species
@@ -252,6 +266,7 @@
             name: s.name,
             guild: s.guild,
             originYear: s.originYear,
+            originLocationName: s.originLocationName || '',
             extinctYear: s.extinctYear,
             extinctCause: s.extinctCause,
           }));

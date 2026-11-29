@@ -142,7 +142,11 @@
         return rec;
       };
 
-      const out = { exportedAt };
+      const out = {
+        exportedAt,
+        guildGaps: st.guildGaps,
+        deathCauseDefinitions: Object.assign({}, ME.DEATH_CAUSE_DEFINITIONS),
+      };
       for (const k of Object.keys(data)) {
         if (k === 'eco' && data.eco) {
           const ecoOut = {};

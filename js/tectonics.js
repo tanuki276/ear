@@ -31,8 +31,14 @@
     }
 
     init(world, rng) {
-      const W = ME.GRID_W;
-      const H = ME.GRID_H;
+      const W = world ? world.W : ME.GRID_W;
+      const H = world ? world.H : ME.GRID_H;
+      const N = W * H;
+      if (this.orogenyField.length !== N) {
+        this.orogenyField = new Float32Array(N);
+        this.staticNoise = new Float32Array(N);
+        this.ridgeNoise = new Float32Array(N);
+      }
       this.plates = [];
       this.hotspots = [];
       this.islands = [];
@@ -369,10 +375,10 @@
           const relVy = a.vy - b.vy;
           const closing = dx * relVx + dy * relVy < 0;
 
-          if (dist < 17.5 && closing) {
+          if (dist < 16.5 && closing) {
             this.collisionCount++;
-            a.collideCooldown = 360;
-            b.collideCooldown = 360;
+            a.collideCooldown = 560;
+            b.collideCooldown = 560;
 
             const midX = ME.wrapX(b.cx + dx * 0.5);
             const midY = ME.clamp(b.cy + dy * 0.5, 4, H - 5);
@@ -391,17 +397,15 @@
               }
             }
 
-            // Deflect plates gently so they don't pass cleanly through each other immediately, then eventually separate/re-rift
             const nx = dx / (dist || 1);
             const ny = dy / (dist || 1);
             a.vx = nx * rng.range(0.008, 0.014);
             b.vx = -nx * rng.range(0.008, 0.014);
             a.vy = ny * rng.range(0.002, 0.005);
             b.vy = -ny * rng.range(0.002, 0.005);
-            // Allow newly sutured plates to rift again in future millennia
             a.canSplit = true;
             a.riftProgress = 0;
-            a.splitCooldown = 280;
+            a.splitCooldown = 340;
             a.riftRate = rng.range(0.0010, 0.0015);
 
             const rec = {
@@ -409,6 +413,10 @@
               x: Math.round(midX),
               y: Math.round(midY),
               plates: [a.name, b.name],
+              plateCenters: [
+                { x: Math.round(a.cx), y: Math.round(a.cy) },
+                { x: Math.round(b.cx), y: Math.round(b.cy) },
+              ],
             };
             this.collisionHistory.push(rec);
             if (onGeoEvent) onGeoEvent('collision', rec);

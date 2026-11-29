@@ -35,15 +35,26 @@
     speciation: '種分化',
     epidemic: '疫病',
     migration: '大陸移動',
+    conflict: '紛争',
+    interchange: '生物相交換',
+    siege: '包囲狩猟',
+    mutualism: '相利共生',
+    domestication: '家畜化',
   };
 
-  // Fix D: Japanese labels for the per-agent death causes recorded by the eco
+  // Fix D + Improvement 8: Japanese labels for all per-agent death causes
   const DEATH_CAUSE_LABELS = {
     thermal: '気温不適（熱ストレス）',
-    starvation: '飢餓',
+    starvation: '飢餓・資源枯渇',
     predation: '捕食',
     epidemic: '疫病',
     disaster: '災害・環境変化',
+    competition: '競争・過密',
+    parent_comp: '親種・同系統との競合負け',
+    invasive: '新規外来種による駆逐',
+    overhunting: '知性種による乱獲',
+    island_cap: '島嶼の収容力オーバー',
+    conflict: '紛争・勢力争い',
     age: '老衰',
     unknown: '不明',
   };
@@ -632,8 +643,12 @@
         row.className = `sp-row${dead ? ' extinct' : ''}`;
         const mt = sp.meanTraits;
         const extraTag =
-          sp.guild === ME.GUILD.GIANT ? ' [巨体]' :
-          sp.guild === ME.GUILD.INTELLIGENT ? ` [知性・段階${sp.techStage}]` : '';
+          (sp.guild === ME.GUILD.GIANT ? ' [巨体]' :
+          sp.guild === ME.GUILD.INTELLIGENT ? ` [知性・段階${sp.techStage}]` : '') +
+          (sp.isRelic ? ' [遺存]' : '') +
+          (sp.domesticatedBy ? ' [家畜]' : '') +
+          (sp.mutualismWith ? ' [共生]' : '');
+        const locMeta = sp.originLocationName ? ` | 発祥:${sp.originLocationName}` : '';
 
         row.innerHTML =
           `<div class="sp-top">` +
@@ -643,12 +658,12 @@
             `</div>` +
             `<span class="sp-count mono${dead ? ' dead' : ''}">${dead ? `絶滅 Y${sp.extinctYear}` : `${sp.count}体`}</span>` +
           `</div>` +
-          `<div class="sp-sub mono">${ME.GUILD_NAMES[sp.guild]} | 出現Y${sp.originYear} | 最大${sp.peakCount}${dead ? ` | 死因:${sp.extinctCause}` : ''}</div>` +
+          `<div class="sp-sub mono">${ME.GUILD_NAMES[sp.guild]} | G${sp.generation || 0} | 出現Y${sp.originYear}${locMeta} | 最大${sp.peakCount}${dead ? ` | 死因:${sp.extinctCause}` : ''}</div>` +
           `<div class="trait-bars mono">` +
             `<div class="t-item">速度 ${(mt.speed * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, (mt.speed * 100)).toFixed(0)}%"></div></div></div>` +
             `<div class="t-item">体格 ${(mt.size * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, (mt.size * 100)).toFixed(0)}%"></div></div></div>` +
-            `<div class="t-item">耐寒 ${(mt.coldTol * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, (mt.coldTol * 100)).toFixed(0)}%"></div></div></div>` +
-            `<div class="t-item">社会 ${((mt.sociality || 0.45) * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, ((mt.sociality || 0.45) * 100)).toFixed(0)}%"></div></div></div>` +
+            `<div class="t-item">防御 ${((mt.defense !== undefined ? mt.defense : 0.32) * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, ((mt.defense !== undefined ? mt.defense : 0.32) * 100)).toFixed(0)}%"></div></div></div>` +
+            `<div class="t-item">脳化 ${((mt.encephalization !== undefined ? mt.encephalization : 0.16) * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, ((mt.encephalization !== undefined ? mt.encephalization : 0.16) * 100)).toFixed(0)}%"></div></div></div>` +
           `</div>`;
 
         if (dead) {
@@ -720,8 +735,6 @@
     // can keep showing its last known traits / location / fate. Only the
     // single selected agent is retained, so memory stays bounded.
     captureAgentRecord(ag) {
-      // Fix D: tell the ecosystem to keep this agent's exact fate in a
-      // dedicated slot when it dies (the recent-deaths ring can scroll past).
       if (this.sim.eco.watchedAgentId !== ag.id) {
         this.sim.eco.watchedAgentId = ag.id;
         this.sim.eco.watchedDeath = null;
@@ -738,6 +751,8 @@
         speciesColor: sp ? sp.color : '#ccc',
         techStage: sp ? sp.techStage : 0,
         speciesCount: sp ? sp.count : 0,
+        originLocationName: sp ? (sp.originLocationName || '') : '',
+        generation: sp ? (sp.generation || 0) : 0,
         meanTraits: sp ? Object.assign({}, sp.meanTraits) : null,
         loc: this.sim.world.getLocationNameForGuild(cx, cy, ME.isMarineGuild(ag.guild)),
         cx,
@@ -770,6 +785,9 @@
           `<dt>死因</dt><dd>${DEATH_CAUSE_LABELS[rec.deathCause] || rec.deathCause || '不明'}</dd>`
         : '';
       const mt = rec.meanTraits;
+      const df = rec.traits.defense !== undefined ? rec.traits.defense : 0.32;
+      const en = rec.traits.encephalization !== undefined ? rec.traits.encephalization : 0.16;
+      const dx = rec.traits.dexterity !== undefined ? rec.traits.dexterity : 0.16;
       return (
         `<div class="insp-card">` +
           `<div class="insp-title">` +
@@ -778,7 +796,8 @@
           `</div>` +
           `<dl class="kv-grid mono">` +
             `<dt>所属種</dt><dd>${rec.speciesName}</dd>` +
-            `<dt>役割ギルド</dt><dd>${ME.GUILD_NAMES[rec.guild] || rec.guild}</dd>` +
+            `<dt>役割ギルド</dt><dd>${ME.GUILD_NAMES[rec.guild] || rec.guild} (G${rec.generation || 0})</dd>` +
+            (rec.originLocationName ? `<dt>種の発祥地</dt><dd>${rec.originLocationName}</dd>` : '') +
             stageRow +
             fateRows +
             `<dt>${dead ? '最期の場所' : '現在地'}</dt><dd>${rec.loc} [${rec.cx},${rec.cy}]</dd>` +
@@ -794,9 +813,12 @@
           `<dl class="kv-grid mono">` +
             `<dt>移動速度</dt><dd>${(rec.traits.speed * 100).toFixed(0)} / 平均 ${mt ? (mt.speed * 100).toFixed(0) : '-'}</dd>` +
             `<dt>体格</dt><dd>${(rec.traits.size * 100).toFixed(0)} / 平均 ${mt ? (mt.size * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>防御</dt><dd>${(df * 100).toFixed(0)} / 平均 ${mt ? ((mt.defense !== undefined ? mt.defense : 0.32) * 100).toFixed(0) : '-'}</dd>` +
             `<dt>耐寒性</dt><dd>${(rec.traits.coldTol * 100).toFixed(0)} / 平均 ${mt ? (mt.coldTol * 100).toFixed(0) : '-'}</dd>` +
             `<dt>耐暑性</dt><dd>${(rec.traits.heatTol * 100).toFixed(0)} / 平均 ${mt ? (mt.heatTol * 100).toFixed(0) : '-'}</dd>` +
             `<dt>社会性</dt><dd>${((rec.traits.sociality || 0.45) * 100).toFixed(0)} / 平均 ${mt ? ((mt.sociality || 0.45) * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>脳化指数</dt><dd>${(en * 100).toFixed(0)} / 平均 ${mt ? ((mt.encephalization !== undefined ? mt.encephalization : 0.16) * 100).toFixed(0) : '-'}</dd>` +
+            `<dt>器用さ</dt><dd>${(dx * 100).toFixed(0)} / 平均 ${mt ? ((mt.dexterity !== undefined ? mt.dexterity : 0.16) * 100).toFixed(0) : '-'}</dd>` +
           `</dl>` +
         `</div>`
       );

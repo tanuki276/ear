@@ -84,7 +84,7 @@
         this.iceAgeStrength += (targetIce - this.iceAgeStrength) * rampRate;
         if (Math.abs(targetIce - this.iceAgeStrength) < 0.001) this.iceAgeStrength = targetIce;
 
-        this.aerosol *= 0.975;
+        this.aerosol *= this.aerosol > 0.08 ? 0.992 : 0.984;
         if (this.aerosol < 0.001) this.aerosol = 0;
 
         this.co2 += (280 - this.co2) * 0.00045;
@@ -198,7 +198,12 @@
       const N = world.N;
       const seaLevel = this.seaLevel;
 
-      const nextFire = new Float32Array(N);
+      if (!this._nextFire || this._nextFire.length !== N) {
+        this._nextFire = new Float32Array(N);
+      } else {
+        this._nextFire.fill(0);
+      }
+      const nextFire = this._nextFire;
       let fireCells = 0;
       let fireSumX = 0;
       let fireSumY = 0;
@@ -209,12 +214,15 @@
 
       // Snapshot veg for spatial spreading during coastal plant colonization (landPlantStage === 1)
       const prevVeg = this.landPlantStage === 1 ? new Float32Array(world.veg) : null;
+      const aerosolLightMult = ME.clamp(1 - this.aerosol * 0.78, 0.14, 1.0);
+      const aerosolCapMult = ME.clamp(1 - this.aerosol * 0.68, 0.18, 1.0);
 
       for (let y = 0; y < H; y++) {
         const ny = y / (H - 1);
         const signedLat = 1 - 2 * ny;
         const seasonAngle = ((tickInYear - 3) / ME.TICKS_PER_YEAR) * Math.PI * 2;
-        const lightFactor = ME.clamp(0.75 + 0.35 * signedLat * Math.sin(seasonAngle) - this.aerosol * 0.45, 0.15, 1.15);
+        const baseLight = ME.clamp(0.75 + 0.35 * signedLat * Math.sin(seasonAngle), 0.25, 1.15);
+        const lightFactor = ME.clamp(baseLight * aerosolLightMult, 0.08, 1.15);
 
         for (let x = 0; x < W; x++) {
           const i = y * W + x;
@@ -222,7 +230,7 @@
           const t = world.temp[i];
           const m = world.moisture[i];
 
-          // Decay rain/drought boost, flood timers, and carrion
+          // Decay rain/drought boost, flood timers, and carrion (+ freshness)
           if (world.rainBoost[i] !== 0) {
             world.rainBoost[i] *= 0.93;
             if (Math.abs(world.rainBoost[i]) < 0.01) world.rainBoost[i] = 0;
@@ -231,8 +239,20 @@
             world.floodTimer[i] = Math.max(0, world.floodTimer[i] - 1);
           }
           if (world.carrion[i] > 0) {
-            world.carrion[i] *= 0.85;
-            if (world.carrion[i] < 0.02) world.carrion[i] = 0;
+            const decomp = 0.87 - 0.07 * world.insectDensity[i];
+            const prevCar = world.carrion[i];
+            world.carrion[i] *= decomp;
+            if (e >= seaLevel && world.insectDensity[i] > 0.05) {
+              world.fertility[i] = Math.min(1.65, world.fertility[i] + (prevCar - world.carrion[i]) * 0.015 * world.insectDensity[i]);
+            }
+            if (world.carrion[i] < 0.02) {
+              world.carrion[i] = 0;
+              world.carrionFreshness[i] = 0;
+            } else {
+              world.carrionFreshness[i] = Math.max(0.22, (world.carrionFreshness[i] || 0.5) * 0.88);
+            }
+          } else if (world.carrionFreshness[i] > 0) {
+            world.carrionFreshness[i] = 0;
           }
 
           if (world.craterMask[i] > 0 && tickInYear === 0 && rng.next() < 0.03) {
@@ -244,14 +264,22 @@
             world.veg[i] *= 0.5;
             world.vegStage[i] = 0;
             world.fire[i] = 0;
+            world.insectDensity[i] = 0;
             world.snowCover[i] = t < -2.5 ? Math.min(1, world.snowCover[i] + 0.25) : Math.max(0, world.snowCover[i] - 0.35);
 
             const iceBlock = t < -2.5 ? 0.12 : 1.0;
             const tempSuit = ME.clamp(1 - Math.abs(t - 15) / 28, 0.14, 1.0);
-            const K = ME.clamp((0.30 + world.upwelling[i] * 0.65) * tempSuit * iceBlock * lightFactor, 0.06, 0.96);
+            const K = ME.clamp((0.30 + world.upwelling[i] * 0.65) * tempSuit * iceBlock * lightFactor * aerosolCapMult, 0.04, 0.96);
             const p = world.plankton[i];
-            const growth = 0.20 * p * (1 - p / Math.max(0.06, K)) + (p < 0.06 ? 0.016 * K : 0);
-            world.plankton[i] = ME.clamp(p + growth, 0.02, 0.96);
+            let nextP;
+            if (p <= K) {
+              const growth = 0.20 * lightFactor * p * (1 - p / Math.max(0.04, K)) + (p < 0.06 ? 0.016 * K : 0);
+              nextP = p + growth;
+            } else {
+              // Dark-winter / aerosol dieback pulls marine productivity down clearly
+              nextP = p - (p - K) * (0.14 + this.aerosol * 0.18);
+            }
+            world.plankton[i] = ME.clamp(nextP, 0.02, 0.96);
             continue;
           }
 
@@ -262,6 +290,24 @@
             world.snowCover[i] = Math.min(1, world.snowCover[i] + 0.22 * (0.4 + m));
           } else {
             world.snowCover[i] = Math.max(0, world.snowCover[i] - 0.14 * (t / 4));
+          }
+
+          // Background insect/microbe density layer (Improvement 12)
+          // Driven by vegetation, warmth (optimal 14..30°C), moisture, snow, and fire/scorch
+          if (this.landPlantStage >= 1 && world.burnTimer[i] === 0 && world.fire[i] === 0) {
+            const insTemp =
+              t < 2 ? 0 :
+              t < 14 ? (t - 2) / 12 :
+              t <= 30 ? 1.0 :
+              ME.clamp(1 - (t - 30) / 16, 0, 1);
+            const insMoist = ME.clamp((m - 0.10) / 0.48, 0, 1);
+            const insSnow = 1 - world.snowCover[i] * 0.92;
+            const vegBase = Math.max(world.veg[i], this.landPlantStage === 1 && m > 0.35 ? 0.18 : 0);
+            const targetIns = ME.clamp(insTemp * insMoist * insSnow * (0.20 + 0.85 * vegBase) * aerosolCapMult, 0, 1.0);
+            world.insectDensity[i] += (targetIns - world.insectDensity[i]) * 0.28;
+          } else {
+            world.insectDensity[i] *= 0.65;
+            if (world.insectDensity[i] < 0.01) world.insectDensity[i] = 0;
           }
 
           if (world.burnTimer[i] > 0) {
@@ -349,6 +395,7 @@
               t > 18 &&
               world.snowCover[i] < 0.05 &&
               world.floodTimer[i] === 0 &&
+              world.burnTimer[i] === 0 &&
               rng.next() < 0.00038 * (0.56 - m) * 4.0
             ) {
               nextFire[i] = 0.9;
@@ -392,21 +439,24 @@
           const craterPenalty = world.craterMask[i] > 40 ? 0.55 : 1.0;
 
           const Kveg = ME.clamp(
-            tempFactor * moistFactor * altPenalty * world.fertility[i] * craterPenalty * 0.95,
+            tempFactor * moistFactor * altPenalty * world.fertility[i] * craterPenalty * aerosolCapMult * 0.95,
             0,
             0.98
           );
 
+          // Insect pollination buff (Improvement 12): visibly boosts vegetation regeneration rate
+          const pollinationBuff = 0.76 + 0.52 * world.insectDensity[i];
+
           let v = world.veg[i];
           if (Kveg > 0.04) {
-            const growRate = 0.21 * lightFactor * snowPenalty * world.fertility[i];
+            const growRate = 0.21 * lightFactor * snowPenalty * world.fertility[i] * pollinationBuff;
             if (v < Kveg) {
-              v += growRate * Math.max(0.04, v) * (1 - v / Kveg) + (v < 0.05 ? 0.02 * Kveg : 0);
+              v += growRate * Math.max(0.04, v) * (1 - v / Kveg) + (v < 0.05 ? 0.02 * Kveg * pollinationBuff : 0);
             } else {
-              v -= (v - Kveg) * 0.08;
+              v -= (v - Kveg) * (0.08 + this.aerosol * 0.16);
             }
           } else {
-            v = Math.max(0, v - 0.06);
+            v = Math.max(0, v - (0.06 + this.aerosol * 0.06));
           }
 
           world.veg[i] = ME.clamp(v, 0, 0.98);
@@ -425,9 +475,11 @@
       world.vegetatedLandCount = vegLandCount;
 
       // Trigger Plant Landfall (Stage 0 -> 1) when coastal algal productivity accumulates enough (delayed by meteor winter / ice age!)
+      const areaScale = N / 6144;
+      const algaeThresh = 26000 * Math.sqrt(areaScale);
       if (this.landPlantStage === 0) {
         this.coastalAlgaeAccum += coastalAlgaeTick * (1 - this.aerosol * 0.8) * (this.iceAgeActive ? 0.2 : 1.0);
-        if (this.coastalAlgaeAccum >= 26000 && firstPlantX !== -1) {
+        if (this.coastalAlgaeAccum >= algaeThresh && firstPlantX !== -1) {
           this.landPlantStage = 1;
           this.plantLandfallYear = year;
           // Seed initial moist coastal mosses around colonization sites
@@ -451,7 +503,7 @@
             onClimateEvent('plant_landfall', { x: firstPlantX, y: firstPlantY, year });
           }
         }
-      } else if (this.landPlantStage === 1 && vegLandCount >= 260) {
+      } else if (this.landPlantStage === 1 && vegLandCount >= Math.round(260 * areaScale)) {
         this.landPlantStage = 2;
       }
 

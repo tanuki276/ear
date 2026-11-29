@@ -82,7 +82,7 @@
           const killProb = d <= radius * 0.8 ? 0.98 : 0.72;
           if (sim.rng.next() < killProb) {
             a.alive = false;
-            eco.recordDeath(a.speciesId, 'disaster');
+            eco.recordDeath(a.speciesId, 'disaster', a);
             killed++;
           }
         }
@@ -167,7 +167,7 @@
           const ay = ME.clampY(Math.floor(a.y));
           if (world.floodTimer[ay * W + ax] > 0 && sim.rng.next() < 0.42) {
             a.alive = false;
-            eco.recordDeath(a.speciesId, 'disaster');
+            eco.recordDeath(a.speciesId, 'disaster', a);
             floodLosses++;
           }
         }
@@ -317,7 +317,7 @@
         const dy = a.y - cy;
         if (Math.hypot(dx, dy) <= lavaRad * 1.45) {
           a.alive = false;
-          eco.recordDeath(a.speciesId, 'disaster');
+          eco.recordDeath(a.speciesId, 'disaster', a);
           killed++;
         }
       }
@@ -340,6 +340,17 @@
       return { killed, aerosol: climate.aerosol };
     }
 
+    isBurnableCell(world, climate, ti) {
+      return (
+        world.elev[ti] >= climate.seaLevel &&
+        world.veg[ti] > 0.14 &&
+        world.moisture[ti] < 0.65 &&
+        world.burnTimer[ti] === 0 &&
+        world.snowCover[ti] < 0.25 &&
+        world.floodTimer[ti] === 0
+      );
+    }
+
     triggerFire(sim, x, y) {
       const world = sim.world;
       const climate = sim.climate;
@@ -347,8 +358,12 @@
       const H = world.H;
       const cx = ME.wrapX(Math.floor(x));
       const cy = ME.clampY(Math.floor(y));
-      let ignited = 0;
+      const loc = world.getLocationName(cx, cy);
 
+      // Improvement 7: Pre-validate burnable cells before igniting (no silent 0-cell misfire!)
+      let anchorX = cx;
+      let anchorY = cy;
+      let candidates = [];
       for (let dy = -2; dy <= 2; dy++) {
         const ty = cy + dy;
         if (ty < 0 || ty >= H) continue;
@@ -356,24 +371,77 @@
           if (dx * dx + dy * dy > 5) continue;
           const tx = ME.wrapX(cx + dx);
           const ti = ty * W + tx;
-          if (world.elev[ti] >= climate.seaLevel && world.veg[ti] > 0.14 && world.burnTimer[ti] === 0) {
-            world.fire[ti] = 0.95;
-            ignited++;
+          if (this.isBurnableCell(world, climate, ti)) {
+            candidates.push({ x: tx, y: ty, i: ti });
           }
         }
       }
 
-      world.dirtyTerrain = true;
-      this.pushVFX({ type: 'lightning', x: cx + 0.5, y: cy + 0.5, radius: 3.5, maxAge: 0.9 });
-      const loc = world.getLocationName(cx, cy);
-      if (ignited > 0) {
+      // If immediate click radius has no burnable cells, search nearby radius 5 for dry vegetated patch
+      if (candidates.length === 0) {
+        let bestScore = -Infinity;
+        let bestX = -1;
+        let bestY = -1;
+        for (let dy = -5; dy <= 5; dy++) {
+          const ty = cy + dy;
+          if (ty < 0 || ty >= H) continue;
+          for (let dx = -5; dx <= 5; dx++) {
+            const d2 = dx * dx + dy * dy;
+            if (d2 > 25) continue;
+            const tx = ME.wrapX(cx + dx);
+            const ti = ty * W + tx;
+            if (this.isBurnableCell(world, climate, ti)) {
+              const sc = world.veg[ti] + (0.65 - world.moisture[ti]) - Math.sqrt(d2) * 0.08;
+              if (sc > bestScore) {
+                bestScore = sc;
+                bestX = tx;
+                bestY = ty;
+              }
+            }
+          }
+        }
+        if (bestX !== -1) {
+          anchorX = bestX;
+          anchorY = bestY;
+          for (let dy = -2; dy <= 2; dy++) {
+            const ty = anchorY + dy;
+            if (ty < 0 || ty >= H) continue;
+            for (let dx = -2; dx <= 2; dx++) {
+              if (dx * dx + dy * dy > 5) continue;
+              const tx = ME.wrapX(anchorX + dx);
+              const ti = ty * W + tx;
+              if (this.isBurnableCell(world, climate, ti)) {
+                candidates.push({ x: tx, y: ty, i: ti });
+              }
+            }
+          }
+        }
+      }
+
+      if (candidates.length === 0) {
         sim.addChronicle(
           'fire',
-          `${loc}で落雷による山火事が発生（初期着火 ${ignited}セル）。`,
-          { x: cx, y: cy, severity: 'mid' }
+          `${loc}周辺は発火条件（植生量・乾燥度）を満たす可燃域がなく、山火事は発生しませんでした。`,
+          { x: cx, y: cy, severity: 'low' }
         );
+        return { ignited: 0, rejected: true, reason: 'no_burnable_cells' };
       }
-      return { ignited };
+
+      let ignited = 0;
+      for (let k = 0; k < candidates.length; k++) {
+        world.fire[candidates[k].i] = 0.95;
+        ignited++;
+      }
+
+      world.dirtyTerrain = true;
+      this.pushVFX({ type: 'lightning', x: anchorX + 0.5, y: anchorY + 0.5, radius: 3.5, maxAge: 0.9 });
+      const fireLoc = world.getLocationName(anchorX, anchorY);
+      sim.addChronicle(
+        'fire',
+        `${fireLoc}で落雷による山火事が発生（初期着火 ${ignited}セル）。`,
+        { x: anchorX, y: anchorY, severity: 'mid' }
+      );
+      return { ignited, x: anchorX, y: anchorY, rejected: false };
     }
 
     setIceAge(sim, active) {
@@ -432,38 +500,69 @@
 
       const isMarine = ME.isMarineGuild(sp.guild);
       const isFlying = sp.guild === ME.GUILD.FLYING;
+      const needsVeg =
+        sp.guild === ME.GUILD.HERB ||
+        sp.guild === ME.GUILD.SMALL ||
+        (sp.guild === ME.GUILD.GIANT && sp.diet !== 'giant_carn');
+      const needsPlankton = sp.guild === ME.GUILD.ZOOPLANKTON || sp.guild === ME.GUILD.FISH;
       const cx = ME.wrapX(Math.floor(x));
       const cy = ME.clampY(Math.floor(y));
+      const reqLoc = world.getLocationName(cx, cy);
 
-      let anchorX = isFlying ? cx : -1;
-      let anchorY = isFlying ? cy : -1;
-      for (let r = 0; r <= 14 && anchorX === -1; r++) {
-        for (let dy = -r; dy <= r && anchorX === -1; dy++) {
-          const ty = cy + dy;
-          if (ty < 1 || ty >= H - 1) continue;
-          for (let dx = -r; dx <= r; dx++) {
-            const tx = ME.wrapX(cx + dx);
-            const ti = ty * W + tx;
-            const ok = isMarine ? world.elev[ti] < climate.seaLevel : world.elev[ti] >= climate.seaLevel;
-            if (ok) {
-              anchorX = tx;
-              anchorY = ty;
-              break;
-            }
+      // Improvement 1: Search radius 10 for highest habitat suitability cell
+      // Minimum criteria: thermalStress < 0.6, valid land/sea, no active fire/scorch, and sufficient food for primary consumers
+      const searchRad = 10;
+      let bestX = -1;
+      let bestY = -1;
+      let bestScore = -Infinity;
+
+      for (let dy = -searchRad; dy <= searchRad; dy++) {
+        const ty = cy + dy;
+        if (ty < 1 || ty >= H - 1) continue;
+        for (let dx = -searchRad; dx <= searchRad; dx++) {
+          const dist = Math.hypot(dx, dy);
+          if (dist > searchRad) continue;
+          const tx = ME.wrapX(cx + dx);
+          const ti = ty * W + tx;
+          const okMedium = isFlying || (isMarine ? world.elev[ti] < climate.seaLevel : world.elev[ti] >= climate.seaLevel);
+          if (!okMedium) continue;
+          if (!isMarine && (world.fire[ti] > 0 || world.burnTimer[ti] > 0)) continue;
+
+          const stress = eco.getThermalStress(sp.baseTraits, world.temp[ti], sp);
+          if (stress >= 0.6) continue;
+          if (needsVeg && world.veg[ti] < 0.10) continue;
+          if (needsPlankton && world.plankton[ti] < 0.10) continue;
+
+          const foodVal = isMarine ? world.plankton[ti] : world.veg[ti];
+          const score = (1.0 - stress) * 2.2 + foodVal * 1.4 - dist * 0.04;
+          if (score > bestScore) {
+            bestScore = score;
+            bestX = tx;
+            bestY = ty;
           }
         }
       }
 
-      if (anchorX === -1) return { spawned: 0, speciesId: sp.id };
+      if (bestX === -1) {
+        sim.addChronicle(
+          'reintroduce',
+          `${reqLoc}周辺には「${sp.name}」に適した生息地がないため、再導入を中止しました。`,
+          { x: cx, y: cy, severity: 'low' }
+        );
+        return { spawned: 0, rejected: true, reason: 'unsuitable_habitat', speciesId: sp.id, speciesName: sp.name };
+      }
 
       let spawned = 0;
       for (let k = 0; k < count; k++) {
-        const sx = ME.wrapX(anchorX + sim.rng.range(-1.8, 1.8));
-        const sy = ME.clamp(anchorY + sim.rng.range(-1.8, 1.8), 1, H - 2);
+        const sx = ME.wrapX(bestX + sim.rng.range(-1.6, 1.6));
+        const sy = ME.clamp(bestY + sim.rng.range(-1.6, 1.6), 1, H - 2);
         const si = Math.floor(sy) * W + Math.floor(sx);
-        const ok = isFlying || (isMarine ? world.elev[si] < climate.seaLevel : world.elev[si] >= climate.seaLevel);
-        const fx = ok ? sx : anchorX + 0.5;
-        const fy = ok ? sy : anchorY + 0.5;
+        const mediumOk = isFlying || (isMarine ? world.elev[si] < climate.seaLevel : world.elev[si] >= climate.seaLevel);
+        const stressOk = eco.getThermalStress(sp.baseTraits, world.temp[si], sp) < 0.6;
+        const foodOk = (!needsVeg || world.veg[si] >= 0.10) && (!needsPlankton || world.plankton[si] >= 0.10);
+        const cellOk = mediumOk && stressOk && foodOk && (isMarine || (world.fire[si] === 0 && world.burnTimer[si] === 0));
+        const fx = cellOk ? sx : bestX + 0.5;
+        const fy = cellOk ? sy : bestY + 0.5;
         const ag = eco.spawnAgent(sp.id, fx, fy, sp.baseTraits, sim.rng, world, false);
         if (ag) {
           ag.age = 1.8;
@@ -473,14 +572,14 @@
       }
 
       eco.recomputeSpeciesStats(sim.year, climate, null, true);
-      this.pushVFX({ type: 'reintroduce', x: anchorX + 0.5, y: anchorY + 0.5, radius: 4.5, maxAge: 1.3 });
-      const loc = world.getLocationNameForGuild(anchorX, anchorY, isMarine);
+      this.pushVFX({ type: 'reintroduce', x: bestX + 0.5, y: bestY + 0.5, radius: 4.5, maxAge: 1.3 });
+      const loc = world.getLocationNameForGuild(bestX, bestY, isMarine);
       sim.addChronicle(
         'reintroduce',
         `${loc}へ「${sp.name}」を再導入（放流個体数 ${spawned}体）。`,
-        { x: anchorX, y: anchorY, severity: 'low' }
+        { x: bestX, y: bestY, severity: 'low' }
       );
-      return { spawned, speciesId: sp.id, speciesName: sp.name, x: anchorX, y: anchorY };
+      return { spawned, rejected: false, speciesId: sp.id, speciesName: sp.name, x: bestX, y: bestY };
     }
   }
 

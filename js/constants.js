@@ -39,7 +39,6 @@
     10: '火山',
   };
 
-  // Expanded guilds covering primordial origin + 5 new ecological roles
   ME.GUILD = {
     ZOOPLANKTON: 'zooplankton',
     FISH: 'fish',
@@ -92,6 +91,33 @@
     'intelligent',
   ];
 
+  // Unified Food Energy Table (Improvement 14)
+  ME.FOOD_ENERGY = {
+    planktonPerUnit: 115,      // micro-energy per plankton unit (~10-14 per bite)
+    vegPerUnit: 145,           // low-steady energy per vegetation unit (~12-18 per bite)
+    insectPerUnit: 26,         // supplemental insect energy for early landfall / small / flying
+    carrionMaxPerUnit: 78,     // scaled by freshness (0.25..1.0)
+    livestockSteady: 18,       // steady medium energy from domesticated herd
+    preyBase: 12,              // predation base + size-proportional energy
+    preyPerSize: 58,           // small prey (~0.22)->25, herb (~0.5)->41, giant (~1.2)->82
+  };
+
+  // Standardized Fine-Grained Death Cause Definitions (Improvement 8)
+  ME.DEATH_CAUSE_DEFINITIONS = {
+    thermal: '気温不適・環境変動',
+    starvation: '飢餓・資源枯渇',
+    predation: '捕食圧・生存競争',
+    epidemic: '疫病・感染症流行',
+    disaster: '天変地異（災害・火災等）',
+    competition: '競争・過密',
+    parent_comp: '親種・同系統との競合負け',
+    invasive: '新規外来種による駆逐',
+    overhunting: '知性種による乱獲',
+    island_cap: '島嶼の収容力オーバー',
+    conflict: '紛争・勢力争い',
+    age: '老衰',
+  };
+
   ME.isMarineGuild = function (g) {
     return g === 'zooplankton' || g === 'fish' || g === 'mpred';
   };
@@ -121,16 +147,28 @@
       diet: 'plankton',
       parentId: null,
       originYear: 0,
+      generation: 0,
       color: '#7da89f',
-      baseTraits: { speed: 0.20, size: 0.16, coldTol: 0.48, heatTol: 0.50, nocturnal: 0.35, sociality: 0.45 },
-      originBiome: 'ocean',
+      baseTraits: {
+        speed: 0.20,
+        size: 0.16,
+        coldTol: 0.48,
+        heatTol: 0.50,
+        nocturnal: 0.35,
+        sociality: 0.45,
+        defense: 0.18,
+        encephalization: 0.08,
+        dexterity: 0.08,
+      },
+      originBiome: 'shallow_sea',
+      originLocationName: '原始海洋',
     },
   ];
 
   // Earth-derived naturalistic palettes per guild
   ME.SPECIES_PALETTES = {
     zooplankton: ['#7da89f', '#6b9a9e', '#8ab59e', '#7691a6'],
-    fish: ['#6ba8b5', '#92c9b8', '#7094bf', '#a3c9c7', '#5a8f96', '#84b2a8', '#6a89a8'],
+    fish: ['#6ba8b5', '#92c9b8', '#7094bf', '#a3c9c7', '#5a8f96', '#84b2a8', '#6a89a8', '#7fb8c9'],
     mpred: ['#c97b3e', '#d9a452', '#a85a32', '#bf8548', '#b56338', '#8f5236'],
     herb: ['#d9c98e', '#c8a66e', '#a8c28c', '#d4b483', '#b8bca6', '#dfd0a8', '#98b498', '#c4b898'],
     carn: ['#c95c48', '#a83e32', '#d47452', '#94483a', '#c77c46', '#b8543d', '#823c34'],
@@ -139,6 +177,13 @@
     scavenger: ['#8e8274', '#7a6c5e', '#9c8c72', '#6e685c', '#a39178'],
     giant: ['#6e8f64', '#9e7a48', '#846854', '#5c7a5c', '#a85a3e', '#7e8860'],
     intelligent: ['#e6c88a', '#d4a46a', '#c9945a', '#dec07c'],
+  };
+
+  // Dynamic extant species cap derived from total map area (land + sea) (Improvement 4)
+  ME.getExtantSpeciesCap = function (cellCount) {
+    const n = cellCount || ME.GRID_W * ME.GRID_H;
+    // 96x64 (6144) -> 40; 192x128 (24576) -> 66 (clearly > 37!)
+    return Math.max(38, Math.round(40 * Math.pow(n / 6144, 0.36)));
   };
 
   ME.clamp = function (v, lo, hi) {
@@ -158,22 +203,12 @@
     return t === ME.TERRAIN.DEEP_OCEAN || t === ME.TERRAIN.SHALLOW_SEA;
   };
 
-  // ==========================================================================
-  // Geological world-age scale (Fix 3): the simulation runs in tick years,
-  // but the world also carries a "world age" on an Earth-like geological
-  // timescale (~4.6 billion years total). A compressive power curve maps
-  // tick years -> world-age years so that early eras span billions of years
-  // while the total stays Earth-proportioned, WITHOUT waiting real eons:
-  //   tick 124 (animal landfall)  -> ~4.00e9 years (approx. Earth's landfall)
-  //   tick 536                    -> ~4.40e9 years (intelligence gate, ~96%)
-  //   tick 3000                   -> ~4.55e9 years
-  //   tick -> infinity            ->  4.60e9 years (asymptote)
-  // ==========================================================================
+  // Geological world-age scale (Fix 3): preserved intact
   ME.WORLD_AGE_MAX_YEARS = 4.6e9;
   ME.WORLD_AGE_CURVE_A = 12.2;
   ME.WORLD_AGE_CURVE_B = 0.817;
-  ME.WORLD_AGE_INTELLIGENCE_GATE = 4.4e9; // intelligent species never emerge before this world age
-  ME.WORLD_AGE_GIANT_GATE = 4.0e9; // giant species band opens at this world age (well before intelligence)
+  ME.WORLD_AGE_INTELLIGENCE_GATE = 4.4e9;
+  ME.WORLD_AGE_GIANT_GATE = 4.0e9;
 
   ME.worldAgeYears = function (tickYears) {
     const t = Math.max(0, tickYears || 0);
@@ -182,7 +217,6 @@
     return ME.WORLD_AGE_MAX_YEARS * (1 - 1 / (1 + u));
   };
 
-  // Inverse of ME.worldAgeYears (for reporting / tests).
   ME.tickYearsForWorldAge = function (worldAgeYears) {
     const y = ME.clamp(worldAgeYears || 0, 0, ME.WORLD_AGE_MAX_YEARS * 0.999999);
     const f = y / ME.WORLD_AGE_MAX_YEARS;
@@ -190,8 +224,6 @@
     return ME.WORLD_AGE_CURVE_A * Math.pow(u, 1 / ME.WORLD_AGE_CURVE_B);
   };
 
-  // Human-readable geological age label. Coarse （億年） while the age is
-  // huge, finer （万年） as the curve flattens toward the present.
   ME.formatWorldAge = function (worldAgeYears) {
     const y = Math.max(0, Math.round(worldAgeYears || 0));
     if (y < 1e8) {

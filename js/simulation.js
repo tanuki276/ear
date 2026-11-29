@@ -157,6 +157,9 @@
           `大陸衝突・造山：${p.plates[0]}と${p.plates[1]}が衝突合体し山脈が隆起。異大陸の生物相交流と競争が発生。`,
           { x: p.x, y: p.y, severity: 'high' }
         );
+        this.eco.triggerBioticInterchange(this.world, this.climate, p, this.year, this.rng, (t, pl) =>
+          this.handleEcoEvent(t, pl)
+        );
       } else if (type === 'island_born') {
         this.addChronicle(
           'island',
@@ -226,6 +229,37 @@
           'intelligent',
           `知性種発達（段階${p.stage}）：「${p.speciesName}」が${p.desc}へ到達。`,
           { severity: 'high' }
+        );
+      } else if (type === 'conflict') {
+        this.addChronicle(
+          'conflict',
+          `紛争：${p.location}で「${p.winnerName}」と「${p.loserName}」が狩猟場を巡り衝突。`,
+          { x: p.x, y: p.y, severity: 'mid' }
+        );
+      } else if (type === 'interchange') {
+        const spList = p.affectedSpecies && p.affectedSpecies.length > 0 ? p.affectedSpecies.join('・') : '複数系統';
+        this.addChronicle(
+          'interchange',
+          `生物相交換：${p.plates[0]}と${p.plates[1]}の合体により大規模流入が発生（移動 ${p.moved}体、影響種：${spList}）。`,
+          { x: p.x, y: p.y, severity: 'high' }
+        );
+      } else if (type === 'siege') {
+        const msg =
+          p.outcome === 'win'
+            ? `包囲狩猟成功：${p.location}で「${p.hunterName}」の集団が「${p.preyName}」を仕留めた。`
+            : `包囲狩猟・返り討ち：${p.location}で「${p.hunterName}」が「${p.preyName}」への包囲狩猟に失敗し反撃死。`;
+        this.addChronicle('siege', msg, { x: p.x, y: p.y, severity: 'mid' });
+      } else if (type === 'mutualism') {
+        this.addChronicle(
+          'mutualism',
+          `相利共生成立：${p.location}で「${p.hostName}」と「${p.partnerName}」が警戒・採餌の共生関係を形成。`,
+          { x: p.x, y: p.y, severity: 'mid' }
+        );
+      } else if (type === 'domestication') {
+        this.addChronicle(
+          'domestication',
+          `家畜化成立：${p.location}で「${p.intelName}」が「${p.herbName}」を家畜化し安定食料基盤を確立。`,
+          { x: p.x, y: p.y, severity: 'high' }
         );
       } else if (type === 'island_rafting') {
         this.addChronicle(
@@ -403,10 +437,18 @@
         diversity: div,
         totalSpeciesEver: this.eco.species.length,
         extantSpecies,
+        extantSpeciesCap: ME.getExtantSpeciesCap(this.world.N),
         extinctSpecies,
         wildfireCount: this.wildfireEvents,
         epidemicCount: this.eco.totalEpidemics,
         landBridgeMigrations: this.eco.landBridgeMigrations.length,
+        conflictStats: Object.assign({}, this.eco.conflictStats),
+        interchangeCount: this.eco.interchangeEvents.length,
+        siegeStats: Object.assign({}, this.eco.siegeStats),
+        mutualismCount: this.eco.mutualismPairs.length,
+        domesticationCount: this.eco.domesticationPairs.length,
+        guildGaps: this.eco.getGuildGapsSummary(this.year),
+        deathCauseDefinitions: Object.assign({}, ME.DEATH_CAUSE_DEFINITIONS),
         tectonics: {
           plates: this.tectonics.plates.length,
           splits: this.tectonics.splitCount,
