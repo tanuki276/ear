@@ -304,34 +304,41 @@
       );
     }
 
-    renderPhylogeny(sim) {
+    renderPhylogeny(sim, collapsedGuilds = null) {
       const species = sim.eco.species;
       if (!species.length || !this.phyloCanvas) return;
 
-      // Order species depth-first so child branches appear directly below parents
-      const byParent = new Map();
+      const collapsed = collapsedGuilds || this.collapsedPhyloGuilds || new Set();
+
+      // Group by guild with collapsible headers, preserving parent-child DFS order inside each guild
+      const byGuild = new Map();
+      for (const g of ME.GUILD_ORDER) byGuild.set(g, []);
       for (const sp of species) {
-        const pid = sp.parentId || '__ROOT__';
-        if (!byParent.has(pid)) byParent.set(pid, []);
-        byParent.get(pid).push(sp);
+        if (!byGuild.has(sp.guild)) byGuild.set(sp.guild, []);
+        byGuild.get(sp.guild).push(sp);
       }
-      const ordered = [];
-      const visit = (pid, depth) => {
-        const kids = byParent.get(pid) || [];
-        for (const k of kids) {
-          ordered.push({ sp: k, depth });
-          visit(k.id, depth + 1);
+
+      const rows = [];
+      for (const g of ME.GUILD_ORDER) {
+        const list = byGuild.get(g);
+        if (!list || list.length === 0) continue;
+        const live = list.filter((s) => s.count > 0).length;
+        const isCol = collapsed.has(g);
+        rows.push({ isHeader: true, guild: g, total: list.length, live, collapsed: isCol });
+        if (!isCol) {
+          for (const sp of list) {
+            rows.push({ isHeader: false, sp });
+          }
         }
-      };
-      visit('__ROOT__', 0);
+      }
 
       const parent = this.phyloCanvas.parentElement;
       if (!parent) return;
       const w = Math.max(180, Math.floor(parent.clientWidth));
-      const rowH = 13;
+      const rowH = 14;
       const padT = 16;
       const padB = 8;
-      const h = Math.max(134, padT + ordered.length * rowH + padB);
+      const h = Math.max(138, padT + rows.length * rowH + padB);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
       this.phyloCanvas.style.height = `${h}px`;
@@ -346,13 +353,19 @@
       ctx.fillRect(0, 0, w, h);
 
       const padL = 8;
-      const padR = 92;
+      const padR = 96;
       const pw = Math.max(60, w - padL - padR);
       const maxYear = Math.max(20, sim.year);
 
       const yMap = new Map();
-      for (let i = 0; i < ordered.length; i++) {
-        yMap.set(ordered[i].sp.id, padT + i * rowH + rowH * 0.5);
+      this._phyloHeaderHits = [];
+      for (let i = 0; i < rows.length; i++) {
+        const y = padT + i * rowH + rowH * 0.5;
+        if (rows[i].isHeader) {
+          this._phyloHeaderHits.push({ y0: padT + i * rowH, y1: padT + (i + 1) * rowH, guild: rows[i].guild });
+        } else {
+          yMap.set(rows[i].sp.id, y);
+        }
       }
 
       const xYear = (yr) => padL + (ME.clamp(yr, 0, maxYear) / maxYear) * pw;
@@ -368,26 +381,36 @@
         const x = Math.round(padL + (pw * t) / 4) + 0.5;
         ctx.beginPath();
         ctx.moveTo(x, padT - 4);
-        ctx.lineTo(x, padT + ordered.length * rowH);
+        ctx.lineTo(x, padT + rows.length * rowH);
         ctx.stroke();
         ctx.fillText(`Y${Math.round((maxYear * t) / 4)}`, x, 2);
       }
 
-      // Draw cladogram branches
       ctx.font = '9px "IBM Plex Mono", monospace';
       ctx.textBaseline = 'middle';
 
-      for (let i = 0; i < ordered.length; i++) {
-        const { sp } = ordered[i];
-        const y = Math.round(yMap.get(sp.id)) + 0.5;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const y = Math.round(padT + i * rowH + rowH * 0.5) + 0.5;
+
+        if (r.isHeader) {
+          ctx.fillStyle = '#1d221f';
+          ctx.fillRect(0, padT + i * rowH, w, rowH - 1);
+          ctx.fillStyle = '#c29148';
+          ctx.textAlign = 'left';
+          const caret = r.collapsed ? '▸' : '▾';
+          ctx.fillText(`${caret} ${ME.GUILD_NAMES[r.guild]} (${r.live}/${r.total})`, 4, y);
+          continue;
+        }
+
+        const sp = r.sp;
         const x0 = xYear(sp.originYear);
         const endYr = sp.extinctYear !== null ? sp.extinctYear : sim.year;
         const x1 = xYear(endYr);
 
-        // Vertical connector from parent
         if (sp.parentId && yMap.has(sp.parentId)) {
           const py = Math.round(yMap.get(sp.parentId)) + 0.5;
-          ctx.strokeStyle = '#4c544e';
+          ctx.strokeStyle = 'rgba(100, 108, 102, 0.5)';
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(x0, py);
@@ -395,31 +418,28 @@
           ctx.stroke();
         }
 
-        // Species lineage bar
-        ctx.strokeStyle = sp.extinctYear !== null ? 'rgba(140, 144, 138, 0.45)' : sp.color;
-        ctx.lineWidth = sp.count > 0 ? 2 : 1.2;
+        ctx.strokeStyle = sp.extinctYear !== null ? 'rgba(130, 134, 128, 0.42)' : sp.color;
+        ctx.lineWidth = sp.count > 0 ? 2 : 1.1;
         ctx.beginPath();
         ctx.moveTo(x0, y);
         ctx.lineTo(Math.max(x0 + 2, x1), y);
         ctx.stroke();
 
-        // Node / extinction cap
         if (sp.extinctYear !== null) {
           ctx.strokeStyle = '#c4493b';
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
-          ctx.moveTo(x1 - 2.5, y - 2.5);
-          ctx.lineTo(x1 + 2.5, y + 2.5);
-          ctx.moveTo(x1 + 2.5, y - 2.5);
-          ctx.lineTo(x1 - 2.5, y + 2.5);
+          ctx.moveTo(x1 - 2.3, y - 2.3);
+          ctx.lineTo(x1 + 2.3, y + 2.3);
+          ctx.moveTo(x1 + 2.3, y - 2.3);
+          ctx.lineTo(x1 - 2.3, y + 2.3);
           ctx.stroke();
         } else {
           ctx.fillStyle = sp.color;
           ctx.fillRect(x1 - 2, y - 2, 4, 4);
         }
 
-        // Label on right rail
-        ctx.fillStyle = sp.extinctYear !== null ? '#6e736c' : '#c8c6be';
+        ctx.fillStyle = sp.extinctYear !== null ? '#6b7069' : '#c8c6be';
         ctx.textAlign = 'left';
         const shortName = `${sp.code} ${sp.count > 0 ? sp.count : '絶滅'}`;
         ctx.fillText(shortName, padL + pw + 6, y);

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>TERRA-MINIMA | ミニ地球 生態系観測シミュレーター</title>
-  <meta name="description" content="ミニ地球の気候・進化・生態系・天変地異を観測・実験する科学シミュレーター・コンソール。" />
+  <meta name="description" content="原始海洋から知性種・大陸移動・火山島までを観測するミニ地球 生態系シミュレーター・コンソール。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+JP:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -27,13 +27,16 @@
             <span class="m-sub mono" id="val-season">春・昼</span>
           </div>
         </div>
+        <div class="metric-cell metric-era">
+          <span class="m-label">時代区分（進化 / 気候）</span>
+          <div class="metric-time-row">
+            <span class="m-val" id="val-bio-era">原始海洋期</span>
+            <span class="m-sub" id="val-climate-era">温暖安定期</span>
+          </div>
+        </div>
         <div class="metric-cell">
           <span class="m-label">平均気温</span>
           <span class="m-val mono" id="val-temp">+14.5°C</span>
-        </div>
-        <div class="metric-cell">
-          <span class="m-label">降水指数</span>
-          <span class="m-val mono" id="val-precip">100%</span>
         </div>
         <div class="metric-cell hide-sm">
           <span class="m-label">海面変位</span>
@@ -45,11 +48,11 @@
         </div>
         <div class="metric-cell hide-md">
           <span class="m-label">多様性 H'</span>
-          <span class="m-val mono" id="val-diversity">1.17</span>
+          <span class="m-val mono" id="val-diversity">0.00</span>
         </div>
         <div class="metric-cell hide-sm">
           <span class="m-label">総個体数</span>
-          <span class="m-val mono" id="val-agents">680</span>
+          <span class="m-val mono" id="val-agents">280</span>
         </div>
       </div>
 
@@ -58,6 +61,8 @@
         <button class="ctrl-btn speed-btn active" data-speed="1" id="btn-speed-1" title="1倍速">1x</button>
         <button class="ctrl-btn speed-btn" data-speed="4" id="btn-speed-4" title="4倍速">4x</button>
         <button class="ctrl-btn speed-btn" data-speed="16" id="btn-speed-16" title="16倍速">16x</button>
+        <button class="ctrl-btn speed-btn" data-speed="32" id="btn-speed-32" title="32倍速（バッチ計算）">32x</button>
+        <button class="ctrl-btn speed-btn" data-speed="64" id="btn-speed-64" title="64倍速（超高速バッチ）">64x</button>
         <span class="ctrl-sep"></span>
         <button class="ctrl-btn" id="btn-save-modal" title="保存・読込・エクスポート">保存</button>
         <button class="ctrl-btn danger-outline" id="btn-reset" title="初期世界へリセット">初期化</button>
@@ -66,7 +71,7 @@
 
     <!-- MAIN OBSERVATORY WORKSPACE -->
     <main class="workspace">
-      <!-- LEFT INSTRUMENT RAIL: TOOLS & DISPLAY LAYERS -->
+      <!-- LEFT INSTRUMENT RAIL -->
       <aside class="rail-left" id="panel-tools" aria-label="介入ツールと表示レイヤー">
         <section class="panel-sec">
           <div class="sec-head">
@@ -116,7 +121,7 @@
             </button>
           </div>
 
-          <!-- Context sub-controls for selected tool -->
+          <!-- Context sub-controls -->
           <div class="tool-sub" id="sub-meteor" hidden>
             <div class="sub-label">衝突規模（地図長押し可）</div>
             <div class="seg-group" id="meteor-power-group">
@@ -127,11 +132,10 @@
           </div>
 
           <div class="tool-sub" id="sub-reintroduce" hidden>
-            <div class="sub-label">放流対象種</div>
+            <div class="sub-label">放流対象種（全登録種から選択）</div>
             <select id="reintro-species-select" class="console-select" aria-label="再導入する種を選択"></select>
           </div>
 
-          <!-- Global climate interventions -->
           <div class="climate-actions">
             <button class="action-btn" id="btn-ice-age">
               <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="9" y1="2" x2="9" y2="16"/><line x1="2.9" y1="5.5" x2="15.1" y2="12.5"/><line x1="15.1" y1="5.5" x2="2.9" y2="12.5"/></svg>
@@ -167,13 +171,15 @@
         <!-- PLANETARY STATUS SUMMARY -->
         <section class="panel-sec status-summary">
           <div class="sec-head">
-            <span class="sec-title">地球諸元</span>
+            <span class="sec-title">地球・地殻諸元</span>
             <span class="sec-code mono" id="val-seed-short">S:20260419</span>
           </div>
           <dl class="kv-grid mono">
-            <dt>現存種 / 絶滅</dt><dd id="stat-sp-ratio">4 / 0</dd>
-            <dt>氷床被覆率</dt><dd id="stat-ice">0.0%</dd>
-            <dt>平均植生量</dt><dd id="stat-veg">0.00</dd>
+            <dt>現存 / 絶滅（累計）</dt><dd id="stat-sp-ratio">1 / 0 (1)</dd>
+            <dt>降水指数 / 氷床</dt><dd id="stat-precip-ice">100% / 0%</dd>
+            <dt>平均植生量</dt><dd id="stat-veg">0.0%</dd>
+            <dt>大陸分裂 / 衝突</dt><dd id="stat-tectonic">0 / 0</dd>
+            <dt>火山島（現存/累計）</dt><dd id="stat-islands">0 / 0</dd>
             <dt>自然火災 / 疫病</dt><dd id="stat-hazards">0 / 0</dd>
             <dt>大陸間移動</dt><dd id="stat-migrations">0件</dd>
             <dt>描画品質</dt><dd id="stat-perf">標準</dd>
@@ -181,18 +187,19 @@
         </section>
       </aside>
 
-      <!-- CENTER VIEWPORT: MINI-EARTH MAP -->
+      <!-- CENTER VIEWPORT -->
       <section class="viewport-center" aria-label="ミニ地球観測マップ">
         <div class="map-stage" id="map-stage">
           <canvas id="earth-canvas"></canvas>
           <div class="ice-age-banner mono" id="ice-age-banner" hidden>氷河期進行中 // GLACIAL EPOCH</div>
+          <div class="fast-banner mono" id="fast-banner" hidden>高速バッチ演算中 // ×64</div>
         </div>
         <div class="cell-telemetry mono" id="cell-telemetry">
           座標 [--, --] | 地図上をタップして観測または介入
         </div>
       </section>
 
-      <!-- RIGHT CONSOLE RAIL: CHRONICLE / SPECIES & PHYLOGENY / INSPECTOR -->
+      <!-- RIGHT CONSOLE RAIL -->
       <aside class="rail-right" id="panel-right" aria-label="観測記録と種情報">
         <div class="tab-bar" role="tablist">
           <button class="tab-btn active" data-tab="chronicle" role="tab" aria-selected="true">年代記</button>
@@ -205,21 +212,46 @@
           <div class="chronicle-list" id="chronicle-list"></div>
         </div>
 
-        <!-- TAB 2: SPECIES & PHYLOGENETIC TREE -->
+        <!-- TAB 2: SPECIES & COLLAPSIBLE PHYLOGENY -->
         <div class="tab-pane" id="tab-species" role="tabpanel">
           <div class="phylo-box">
             <div class="sub-head">
-              <span>系統樹（分化・絶滅履歴）</span>
-              <span class="mono" id="phylo-count">4種</span>
+              <span>系統樹（ギルド行タップで折り畳み）</span>
+              <span class="mono" id="phylo-count">1種</span>
             </div>
             <div class="phylo-canvas-wrap">
               <canvas id="phylo-canvas"></canvas>
             </div>
           </div>
+
+          <div class="species-filters">
+            <input type="text" id="sp-search-input" class="console-input" placeholder="種名・コード検索..." />
+            <div class="sp-filter-row">
+              <select id="sp-status-filter" class="console-select" aria-label="現存・絶滅絞り込み">
+                <option value="all">すべて</option>
+                <option value="extant">現存のみ</option>
+                <option value="extinct">絶滅のみ</option>
+              </select>
+              <select id="sp-guild-filter" class="console-select" aria-label="ギルド絞り込み">
+                <option value="all">全ギルド</option>
+                <option value="zooplankton">動物プランクトン</option>
+                <option value="fish">魚群</option>
+                <option value="mpred">捕食魚</option>
+                <option value="herb">草食獣</option>
+                <option value="carn">肉食獣</option>
+                <option value="small">小型種</option>
+                <option value="flying">飛行種</option>
+                <option value="scavenger">腐肉食種</option>
+                <option value="giant">巨体種</option>
+                <option value="intelligent">知性種</option>
+              </select>
+            </div>
+          </div>
+
           <div class="species-list" id="species-list"></div>
         </div>
 
-        <!-- TAB 3: INDIVIDUAL / MARKER INSPECTOR -->
+        <!-- TAB 3: INSPECTOR -->
         <div class="tab-pane" id="tab-inspector" role="tabpanel">
           <div class="inspector-body" id="inspector-body">
             <div class="empty-note">マップ上の生物個体、または年代記マーカーをタップすると詳細形質と記録を表示します。</div>
@@ -254,7 +286,7 @@
       </div>
     </section>
 
-    <!-- MOBILE BOTTOM DRAWER NAVIGATION (<= 860px) -->
+    <!-- MOBILE BOTTOM DRAWER NAVIGATION -->
     <nav class="mobile-nav" id="mobile-nav" aria-label="モバイルパネル切替">
       <button class="mnav-btn" data-mpanel="tools">操作</button>
       <button class="mnav-btn" data-mpanel="charts">グラフ</button>
@@ -276,7 +308,7 @@
         <div class="modal-sec">
           <div class="sub-label">名前を付けてスロット保存</div>
           <div class="row-input">
-            <input type="text" id="input-slot-name" class="console-input" placeholder="例: 氷河期直前_Y120" maxlength="40" />
+            <input type="text" id="input-slot-name" class="console-input" placeholder="例: 上陸直後_Y180" maxlength="40" />
             <button class="ctrl-btn" id="btn-save-slot">保存</button>
           </div>
           <div class="slot-list" id="slot-list"></div>
@@ -301,9 +333,10 @@
     </div>
   </div>
 
-  <!-- Scripts in dependency order (works via both HTTP relative paths and file://) -->
+  <!-- Scripts in dependency order (works over HTTP relative paths and file://) -->
   <script defer src="./js/prng.js"></script>
   <script defer src="./js/constants.js"></script>
+  <script defer src="./js/tectonics.js"></script>
   <script defer src="./js/world.js"></script>
   <script defer src="./js/climate.js"></script>
   <script defer src="./js/ecosystem.js"></script>

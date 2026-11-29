@@ -2,7 +2,6 @@
   'use strict';
 
   const ME = (global.MiniEarth = global.MiniEarth || {});
-  const G = ME.GUILD;
 
   const TOOL_CODES = {
     inspect: 'OBS',
@@ -17,6 +16,11 @@
 
   const TYPE_LABELS = {
     system: '観測系',
+    era: '時代遷移',
+    landfall: '動物上陸',
+    tectonic: '地殻変動',
+    island: '火山島',
+    intelligent: '知性種',
     meteor: '隕石衝突',
     rain: '降水介入',
     flood: '洪水',
@@ -49,10 +53,20 @@
       this.selectedAgentId = null;
       this.selectedMarkerId = null;
       this.activeRightTab = 'chronicle';
-      this.activeMobilePanel = null; // null = collapsed
+      this.activeMobilePanel = null;
 
+      // Species list filter state & guild phylogeny collapse state
+      this.spSearch = '';
+      this.spStatusFilter = 'all';
+      this.spGuildFilter = 'all';
+      this.collapsedPhyloGuilds = new Set();
+      this.charts.collapsedPhyloGuilds = this.collapsedPhyloGuilds;
+
+      // Signature caches (Fix 0: prevents blinking <select>!)
       this._lastChronicleId = 0;
       this._lastSpeciesSig = '';
+      this._lastReintroSig = '';
+      this._reintroFocused = false;
 
       this.bindDOM();
       this.bindCanvasEvents();
@@ -60,7 +74,7 @@
     }
 
     bindDOM() {
-      // Speed controls
+      // Speed controls (0, 1, 4, 16, 32, 64)
       document.querySelectorAll('.speed-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const sp = Number(btn.dataset.speed);
@@ -69,22 +83,21 @@
       });
 
       // Reset button
-      const btnReset = document.getElementById('btn-reset');
-      btnReset.addEventListener('click', () => {
+      document.getElementById('btn-reset').addEventListener('click', () => {
         ME.Storage.clearAuto();
         this.sim.reset(this.sim.seed);
         this.selectedAgentId = null;
         this.selectedMarkerId = null;
         this.renderer.selectedAgentId = null;
         this.renderer.selectedMarkerId = null;
+        this._lastReintroSig = '';
+        this._lastSpeciesSig = '';
         this.syncAll(true);
       });
 
       // Tool buttons
       document.querySelectorAll('#tool-list .tool-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          this.setTool(btn.dataset.tool);
-        });
+        btn.addEventListener('click', () => this.setTool(btn.dataset.tool));
       });
 
       // Meteor power segmented control
@@ -96,6 +109,18 @@
           );
         });
       });
+
+      // Track focus/open on reintroduce select so it NEVER flickers while user interacts (Fix 0!)
+      const reSel = document.getElementById('reintro-species-select');
+      if (reSel) {
+        reSel.addEventListener('focus', () => { this._reintroFocused = true; });
+        reSel.addEventListener('mousedown', () => { this._reintroFocused = true; });
+        reSel.addEventListener('blur', () => {
+          this._reintroFocused = false;
+          this.updateReintroSelect(null, false);
+        });
+        reSel.addEventListener('change', () => { this._reintroFocused = false; });
+      }
 
       // Ice Age toggle
       document.getElementById('btn-ice-age').addEventListener('click', () => {
@@ -109,11 +134,9 @@
         this.syncAll(true);
       });
 
-      // Display layer buttons
+      // Display layers
       document.querySelectorAll('#layer-list .layer-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          this.setLayer(btn.dataset.layer);
-        });
+        btn.addEventListener('click', () => this.setLayer(btn.dataset.layer));
       });
 
       // Overlays
@@ -124,12 +147,52 @@
         this.renderer.showCurrents = e.target.checked;
       });
 
-      // Right panel tabs (desktop)
+      // Right panel tabs
       document.querySelectorAll('.rail-right .tab-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          this.setRightTab(btn.dataset.tab);
-        });
+        btn.addEventListener('click', () => this.setRightTab(btn.dataset.tab));
       });
+
+      // Species search & filter controls
+      const spSearch = document.getElementById('sp-search-input');
+      const spStat = document.getElementById('sp-status-filter');
+      const spGuild = document.getElementById('sp-guild-filter');
+      if (spSearch) {
+        spSearch.addEventListener('input', () => {
+          this.spSearch = spSearch.value.trim().toLowerCase();
+          this.renderSpeciesList(true);
+        });
+      }
+      if (spStat) {
+        spStat.addEventListener('change', () => {
+          this.spStatusFilter = spStat.value;
+          this.renderSpeciesList(true);
+        });
+      }
+      if (spGuild) {
+        spGuild.addEventListener('change', () => {
+          this.spGuildFilter = spGuild.value;
+          this.renderSpeciesList(true);
+        });
+      }
+
+      // Collapsible guild headers in phylogenetic tree canvas
+      const phyloCanvas = document.getElementById('phylo-canvas');
+      if (phyloCanvas) {
+        phyloCanvas.style.cursor = 'pointer';
+        phyloCanvas.addEventListener('click', (e) => {
+          const hits = this.charts._phyloHeaderHits || [];
+          const rect = phyloCanvas.getBoundingClientRect();
+          const y = e.clientY - rect.top;
+          for (const h of hits) {
+            if (y >= h.y0 && y <= h.y1) {
+              if (this.collapsedPhyloGuilds.has(h.guild)) this.collapsedPhyloGuilds.delete(h.guild);
+              else this.collapsedPhyloGuilds.add(h.guild);
+              this.charts.renderPhylogeny(this.sim, this.collapsedPhyloGuilds);
+              break;
+            }
+          }
+        });
+      }
 
       // Population chart mode toggle
       document.querySelectorAll('#pop-mode-group .seg-btn').forEach((btn) => {
@@ -146,11 +209,7 @@
       document.querySelectorAll('#mobile-nav .mnav-btn[data-mpanel]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const panel = btn.dataset.mpanel;
-          if (this.activeMobilePanel === panel) {
-            this.setMobilePanel(null);
-          } else {
-            this.setMobilePanel(panel);
-          }
+          this.setMobilePanel(this.activeMobilePanel === panel ? null : panel);
         });
       });
       document.getElementById('btn-mobile-collapse').addEventListener('click', () => {
@@ -197,6 +256,7 @@
         reader.onload = () => {
           if (ME.Storage.importJSON(this.sim, String(reader.result || ''))) {
             ME.Storage.saveAuto(this.sim);
+            this._lastReintroSig = '';
             this.syncAll(true);
             modal.hidden = true;
           }
@@ -214,6 +274,7 @@
         this.selectedMarkerId = null;
         this.renderer.selectedAgentId = null;
         this.renderer.selectedMarkerId = null;
+        this._lastReintroSig = '';
         this.syncAll(true);
         modal.hidden = true;
       });
@@ -237,7 +298,6 @@
         this.lastDragGrid = pos;
 
         if (this.activeTool === 'meteor') {
-          // Support press-and-hold charging for meteor strength!
           this.chargeStart = performance.now();
           this.chargePos = pos;
           this.renderer.chargeState = { x: pos.x, y: pos.y, power: this.meteorPower };
@@ -257,20 +317,15 @@
       canvas.addEventListener('pointermove', (e) => {
         const pos = updateHover(e);
         if (!this.isPointerDown || !pos) return;
-
-        // Drag-brush support for area tools (Rain, Drought, Fire)
         if (this.activeTool === 'rain' || this.activeTool === 'drought' || this.activeTool === 'fire') {
-          if (
-            !this.lastDragGrid ||
-            Math.hypot(pos.x - this.lastDragGrid.x, pos.y - this.lastDragGrid.y) >= 3.0
-          ) {
+          if (!this.lastDragGrid || Math.hypot(pos.x - this.lastDragGrid.x, pos.y - this.lastDragGrid.y) >= 3.0) {
             this.lastDragGrid = pos;
             this.applyToolAt(pos.x, pos.y);
           }
         }
       });
 
-      const finishPointer = (e) => {
+      const finishPointer = () => {
         if (!this.isPointerDown) return;
         this.isPointerDown = false;
         clearInterval(this.chargeTimer);
@@ -296,7 +351,6 @@
 
     applyToolAt(gx, gy) {
       if (this.activeTool === 'inspect') {
-        // Check chronicle marker first, then organism agent
         const marker = this.renderer.findMarkerAt(this.sim, gx, gy);
         const agent = this.sim.eco.findAgentAt(gx, gy, 2.5);
 
@@ -336,10 +390,23 @@
     }
 
     setSpeed(sp) {
+      const prev = this.sim.speed;
       this.sim.speed = sp;
       document.querySelectorAll('.speed-btn').forEach((b) =>
         b.classList.toggle('active', Number(b.dataset.speed) === sp)
       );
+      const fastBanner = document.getElementById('fast-banner');
+      if (fastBanner) {
+        fastBanner.hidden = sp < 32;
+        if (sp >= 32) fastBanner.textContent = `高速バッチ演算中 // ×${sp}`;
+      }
+      // Immediately render latest state & auto-save when leaving high speed or pausing!
+      if (sp === 0 || (prev >= 32 && sp < 32)) {
+        this.sim.world.dirtyTerrain = true;
+        this.renderer.render(this.sim, 0.016);
+        this.syncAll(true);
+        ME.Storage.saveAuto(this.sim);
+      }
     }
 
     setTool(tool) {
@@ -350,7 +417,7 @@
       document.getElementById('active-tool-code').textContent = TOOL_CODES[tool] || 'OBS';
       document.getElementById('sub-meteor').hidden = tool !== 'meteor';
       document.getElementById('sub-reintroduce').hidden = tool !== 'reintroduce';
-      if (tool === 'reintroduce') this.updateReintroSelect();
+      if (tool === 'reintroduce') this.updateReintroSelect(null, true);
     }
 
     setLayer(layer) {
@@ -373,7 +440,7 @@
       });
       if (tab === 'species') {
         this.renderSpeciesList(true);
-        this.charts.renderPhylogeny(this.sim);
+        this.charts.renderPhylogeny(this.sim, this.collapsedPhyloGuilds);
       } else if (tab === 'inspector') {
         this.renderInspector();
       }
@@ -412,7 +479,7 @@
       const m = Math.round(w.moisture[i] * 100);
       const isLand = w.elev[i] >= c.seaLevel;
       const bioLbl = isLand
-        ? `植生 ${Math.round(w.veg[i] * 100)}% (肥沃 ${w.fertility[i].toFixed(1)})`
+        ? `植生 ${Math.round(w.veg[i] * 100)}% (腐肉 ${w.carrion[i].toFixed(1)})`
         : `プランクトン ${Math.round(w.plankton[i] * 100)}%`;
       const altM = Math.round((w.elev[i] - c.seaLevel) * 2000);
       el.textContent = `[${String(pos.cx).padStart(2, '0')},${String(pos.cy).padStart(2, '0')}] ${loc}・${ter} | ${t}°C | 湿度 ${m}% | ${bioLbl} | 標高 ${altM >= 0 ? '+' : ''}${altM}m`;
@@ -424,22 +491,24 @@
 
       document.getElementById('val-year').textContent = `Y ${String(st.year).padStart(4, '0')}`;
       document.getElementById('val-season').textContent = `${st.season}・${dayLabel}`;
+      document.getElementById('val-bio-era').textContent = st.bioEra;
+      document.getElementById('val-climate-era').textContent = st.climateEra;
       document.getElementById('val-temp').textContent = `${st.globalTemp >= 0 ? '+' : ''}${st.globalTemp.toFixed(1)}°C`;
-      document.getElementById('val-precip').textContent = `${st.precipIndex}%`;
       document.getElementById('val-sealevel').textContent = `${st.seaLevelMeters >= 0 ? '+' : ''}${st.seaLevelMeters.toFixed(1)}m`;
       document.getElementById('val-co2').textContent = `${st.co2}ppm`;
       document.getElementById('val-diversity').textContent = st.diversity.shannon.toFixed(2);
       document.getElementById('val-agents').textContent = st.counts.totalAgents.toLocaleString('en-US');
 
       document.getElementById('val-seed-short').textContent = `S:${st.seed}`;
-      document.getElementById('stat-sp-ratio').textContent = `${st.extantSpecies} / ${st.extinctSpecies}`;
-      document.getElementById('stat-ice').textContent = `${st.iceFraction.toFixed(1)}%`;
+      document.getElementById('stat-sp-ratio').textContent = `${st.extantSpecies} / ${st.extinctSpecies} (${st.totalSpeciesEver})`;
+      document.getElementById('stat-precip-ice').textContent = `${st.precipIndex}% / ${st.iceFraction.toFixed(0)}%`;
       document.getElementById('stat-veg').textContent = `${(st.vegMean * 100).toFixed(1)}%`;
+      document.getElementById('stat-tectonic').textContent = `${st.tectonics.splits} / ${st.tectonics.collisions}`;
+      document.getElementById('stat-islands').textContent = `${st.tectonics.islandsActive} / ${st.tectonics.islandsBorn}`;
       document.getElementById('stat-hazards').textContent = `${st.wildfireCount} / ${st.epidemicCount}`;
       document.getElementById('stat-migrations').textContent = `${st.landBridgeMigrations}件`;
       document.getElementById('stat-perf').textContent = this.renderer.lowQuality ? '軽量' : '標準';
 
-      // Ice age button & banner state
       const iceBtn = document.getElementById('btn-ice-age');
       const iceLbl = document.getElementById('lbl-ice-age');
       const iceBanner = document.getElementById('ice-age-banner');
@@ -454,9 +523,8 @@
       if (this.activeRightTab === 'inspector') {
         this.renderInspector();
       }
-      if (forceLists || this.activeTool === 'reintroduce') {
-        this.updateReintroSelect();
-      }
+      // Fix 0: Only update reintro <select> if species membership/extinct status actually changed & dropdown is not active!
+      this.updateReintroSelect(null, false);
       this.charts.renderAll(this.sim);
     }
 
@@ -467,7 +535,7 @@
 
       const list = document.getElementById('chronicle-list');
       const frag = document.createDocumentFragment();
-      const items = this.sim.chronicle.slice(0, 90);
+      const items = this.sim.chronicle.slice(0, 120);
 
       for (const c of items) {
         const div = document.createElement('div');
@@ -476,8 +544,8 @@
 
         const tagCls =
           c.type === 'extinction' || c.severity === 'high' ? 'sev-high' :
-          c.type === 'speciation' ? 'sev-speciation' :
-          c.type === 'migration' ? 'sev-migration' : '';
+          c.type === 'speciation' || c.type === 'landfall' || c.type === 'era' ? 'sev-speciation' :
+          c.type === 'migration' || c.type === 'tectonic' || c.type === 'island' ? 'sev-migration' : '';
 
         div.innerHTML =
           `<div class="chron-meta">` +
@@ -505,41 +573,57 @@
 
     renderSpeciesList(force = false) {
       const species = this.sim.eco.species;
-      const sig = species.map((s) => `${s.id}:${s.count}:${s.extinctYear}`).join('|');
+      const filterSig = `${this.spSearch}|${this.spStatusFilter}|${this.spGuildFilter}`;
+      const sig = filterSig + '||' + species.map((s) => `${s.id}:${s.count}:${s.extinctYear}:${s.techStage}`).join('|');
       if (!force && sig === this._lastSpeciesSig) return;
       this._lastSpeciesSig = sig;
 
-      document.getElementById('phylo-count').textContent = `${species.length}種`;
+      const extantNum = species.filter((s) => s.extinctYear === null && s.count > 0).length;
+      document.getElementById('phylo-count').textContent = `現存${extantNum} / 累計${species.length}種`;
 
-      const list = document.getElementById('species-list');
-      const sorted = species.slice().sort((a, b) => {
+      const filtered = species.filter((sp) => {
+        if (this.spStatusFilter === 'extant' && sp.extinctYear !== null) return false;
+        if (this.spStatusFilter === 'extinct' && sp.extinctYear === null) return false;
+        if (this.spGuildFilter !== 'all' && sp.guild !== this.spGuildFilter) return false;
+        if (this.spSearch) {
+          const hay = `${sp.code} ${sp.name} ${ME.GUILD_NAMES[sp.guild] || ''}`.toLowerCase();
+          if (!hay.includes(this.spSearch)) return false;
+        }
+        return true;
+      });
+
+      const sorted = filtered.slice().sort((a, b) => {
         if ((a.extinctYear === null) !== (b.extinctYear === null)) {
           return a.extinctYear === null ? -1 : 1;
         }
         return b.count - a.count;
       });
 
+      const list = document.getElementById('species-list');
       const frag = document.createDocumentFragment();
-      for (const sp of sorted) {
+      for (const sp of sorted.slice(0, 120)) {
         const dead = sp.extinctYear !== null;
         const row = document.createElement('div');
         row.className = `sp-row${dead ? ' extinct' : ''}`;
         const mt = sp.meanTraits;
+        const extraTag =
+          sp.guild === ME.GUILD.GIANT ? ' [巨体]' :
+          sp.guild === ME.GUILD.INTELLIGENT ? ` [知性・段階${sp.techStage}]` : '';
 
         row.innerHTML =
           `<div class="sp-top">` +
             `<div class="sp-name-wrap">` +
               `<span class="sp-swatch" style="background:${sp.color}"></span>` +
-              `<span class="sp-name">${sp.code} ${sp.name}</span>` +
+              `<span class="sp-name">${sp.code} ${sp.name}${extraTag}</span>` +
             `</div>` +
             `<span class="sp-count mono${dead ? ' dead' : ''}">${dead ? `絶滅 Y${sp.extinctYear}` : `${sp.count}体`}</span>` +
           `</div>` +
-          `<div class="sp-sub mono">${ME.GUILD_NAMES[sp.guild]} | 出現Y${sp.originYear} | 最大${sp.peakCount}${dead ? ` | 要因:${sp.extinctCause}` : ''}</div>` +
+          `<div class="sp-sub mono">${ME.GUILD_NAMES[sp.guild]} | 出現Y${sp.originYear} | 最大${sp.peakCount}${dead ? ` | 死因:${sp.extinctCause}` : ''}</div>` +
           `<div class="trait-bars mono">` +
-            `<div class="t-item">速度 ${(mt.speed * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${(mt.speed * 100).toFixed(0)}%"></div></div></div>` +
-            `<div class="t-item">体格 ${(mt.size * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${(mt.size * 100).toFixed(0)}%"></div></div></div>` +
-            `<div class="t-item">耐寒 ${(mt.coldTol * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${(mt.coldTol * 100).toFixed(0)}%"></div></div></div>` +
-            `<div class="t-item">耐暑 ${(mt.heatTol * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${(mt.heatTol * 100).toFixed(0)}%"></div></div></div>` +
+            `<div class="t-item">速度 ${(mt.speed * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, (mt.speed * 100)).toFixed(0)}%"></div></div></div>` +
+            `<div class="t-item">体格 ${(mt.size * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, (mt.size * 100)).toFixed(0)}%"></div></div></div>` +
+            `<div class="t-item">耐寒 ${(mt.coldTol * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, (mt.coldTol * 100)).toFixed(0)}%"></div></div></div>` +
+            `<div class="t-item">社会 ${((mt.sociality || 0.45) * 100).toFixed(0)}<div class="t-bar"><div class="t-fill" style="width:${Math.min(100, ((mt.sociality || 0.45) * 100)).toFixed(0)}%"></div></div></div>` +
           `</div>`;
 
         if (dead) {
@@ -548,7 +632,7 @@
           btn.textContent = 'この種を再導入選択';
           btn.addEventListener('click', () => {
             this.setTool('reintroduce');
-            this.updateReintroSelect(sp.id);
+            this.updateReintroSelect(sp.id, true);
           });
           row.appendChild(btn);
         }
@@ -556,27 +640,52 @@
       }
 
       list.innerHTML = '';
-      list.appendChild(frag);
+      if (sorted.length === 0) {
+        list.innerHTML = `<div class="empty-note" style="padding:8px">該当する種はありません。</div>`;
+      } else {
+        list.appendChild(frag);
+      }
     }
 
-    updateReintroSelect(forceSelectedId = null) {
+    /**
+     * Fix 0: Only rebuild <select> when species IDs or extinct status ACTUALLY changes,
+     * and NEVER rebuild while focused/open so the user can smoothly tap & select any species!
+     */
+    updateReintroSelect(forceSelectedId = null, forceRebuild = false) {
       const sel = document.getElementById('reintro-species-select');
       if (!sel) return;
+
+      // Never disrupt an open/focused dropdown!
+      if (!forceSelectedId && (this._reintroFocused || document.activeElement === sel)) {
+        return;
+      }
+
+      // Signature tracks ONLY species existence & extinct state (NOT per-tick population fluctuations!)
+      const sig = this.sim.eco.species.map((s) => `${s.id}:${s.extinctYear === null ? 1 : 0}:${s.name}`).join('|');
+      if (!forceRebuild && !forceSelectedId && sig === this._lastReintroSig) {
+        return;
+      }
+      this._lastReintroSig = sig;
+
       const prev = forceSelectedId || sel.value;
-      sel.innerHTML = '';
       const sorted = this.sim.eco.species.slice().sort((a, b) => {
         if ((a.extinctYear !== null) !== (b.extinctYear !== null)) {
-          return a.extinctYear !== null ? -1 : 1; // extinct first!
+          return a.extinctYear !== null ? -1 : 1; // extinct species listed first
         }
-        return a.id.localeCompare(b.id);
+        return a.originYear - b.originYear;
       });
+
+      const frag = document.createDocumentFragment();
       for (const sp of sorted) {
         const opt = document.createElement('option');
         opt.value = sp.id;
-        opt.textContent = `${sp.extinctYear !== null ? '[絶滅] ' : ''}${sp.code} ${sp.name} (${sp.count}体)`;
-        sel.appendChild(opt);
+        opt.textContent = `${sp.extinctYear !== null ? '[絶滅] ' : ''}${sp.code} ${sp.name}（${ME.GUILD_NAMES[sp.guild]}）`;
+        frag.appendChild(opt);
       }
-      if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.innerHTML = '';
+      sel.appendChild(frag);
+
+      if (prev && sorted.some((s) => s.id === prev)) {
         sel.value = prev;
       }
     }
@@ -592,9 +701,15 @@
         const sp = this.sim.eco.speciesMap.get(ag.speciesId);
         const cx = ME.wrapX(Math.floor(ag.x));
         const cy = ME.clampY(Math.floor(ag.y));
-        const loc = this.sim.world.getLocationName(cx, cy);
-        const optTemp = (15 + (ag.traits.heatTol - ag.traits.coldTol) * 21).toFixed(1);
+        const loc = this.sim.world.getLocationNameForGuild(cx, cy, ME.isMarineGuild(ag.guild));
+        const optTemp = (15 + (ag.traits.heatTol - ag.traits.coldTol) * 20).toFixed(1);
         const hunger = Math.max(0, Math.round(100 - ag.energy));
+        const stageRow =
+          sp && sp.guild === ME.GUILD.INTELLIGENT
+            ? `<dt>知性発達段階</dt><dd>段階${sp.techStage}（${sp.techStage === 1 ? '群猟・採集' : sp.techStage === 2 ? '道具使用' : '火使用'}）</dd>`
+            : sp && sp.guild === ME.GUILD.GIANT
+            ? `<dt>生態区分</dt><dd>巨体種（恐竜級）</dd>`
+            : '';
 
         body.innerHTML =
           `<div class="insp-card">` +
@@ -604,6 +719,8 @@
             `</div>` +
             `<dl class="kv-grid mono">` +
               `<dt>所属種</dt><dd>${sp ? sp.name : ag.speciesId}</dd>` +
+              `<dt>役割ギルド</dt><dd>${ME.GUILD_NAMES[ag.guild] || ag.guild}</dd>` +
+              stageRow +
               `<dt>現在地</dt><dd>${loc} [${cx},${cy}]</dd>` +
               `<dt>年齢 / 寿命</dt><dd>${ag.age.toFixed(1)} / ${ag.maxAge.toFixed(1)} 年</dd>` +
               `<dt>空腹度</dt><dd>${hunger}% (残エネルギー ${ag.energy.toFixed(0)})</dd>` +
@@ -619,6 +736,7 @@
               `<dt>体格</dt><dd>${(ag.traits.size * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.size * 100).toFixed(0) : '-'}</dd>` +
               `<dt>耐寒性</dt><dd>${(ag.traits.coldTol * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.coldTol * 100).toFixed(0) : '-'}</dd>` +
               `<dt>耐暑性</dt><dd>${(ag.traits.heatTol * 100).toFixed(0)} / 平均 ${sp ? (sp.meanTraits.heatTol * 100).toFixed(0) : '-'}</dd>` +
+              `<dt>社会性</dt><dd>${((ag.traits.sociality || 0.45) * 100).toFixed(0)} / 平均 ${sp ? ((sp.meanTraits.sociality || 0.45) * 100).toFixed(0) : '-'}</dd>` +
             `</dl>` +
           `</div>`;
         return;
@@ -671,6 +789,7 @@
         row.querySelector('.btn-load').addEventListener('click', () => {
           if (ME.Storage.loadSlot(sl.name, this.sim)) {
             ME.Storage.saveAuto(this.sim);
+            this._lastReintroSig = '';
             this.syncAll(true);
             document.getElementById('save-modal').hidden = true;
           }

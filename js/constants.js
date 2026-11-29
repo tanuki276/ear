@@ -7,7 +7,7 @@
   ME.GRID_H = 64;
   ME.CELL_COUNT = ME.GRID_W * ME.GRID_H;
   ME.TICKS_PER_YEAR = 12; // 1 tick = 1 month
-  ME.MAX_AGENTS = 3200;
+  ME.MAX_AGENTS = 2800;
   ME.STORAGE_KEY = 'mini_earth_v1';
   ME.SLOTS_KEY = 'mini_earth_slots_v1';
 
@@ -39,102 +39,106 @@
     10: '火山',
   };
 
-  // Muted, earth-derived cartographic palette (RGB)
-  ME.TERRAIN_RGB = {
-    0: [24, 52, 74],     // Deep ocean
-    1: [44, 88, 110],    // Shallow sea
-    2: [122, 132, 86],   // Plains (modulated by veg)
-    3: [54, 89, 58],     // Forest
-    4: [176, 152, 108],  // Desert
-    5: [212, 218, 218],  // Snowfield
-    6: [176, 198, 208],  // Ice / sea ice
-    7: [108, 104, 96],   // Mountain rock
-    8: [84, 76, 70],     // Crater
-    9: [72, 46, 38],     // Scorched / cooling lava
-    10: [112, 54, 42],   // Volcano
-  };
-
+  // Expanded guilds covering primordial origin + 5 new ecological roles
   ME.GUILD = {
-    HERB: 'herb',
-    CARN: 'carn',
+    ZOOPLANKTON: 'zooplankton',
     FISH: 'fish',
     MPRED: 'mpred',
+    HERB: 'herb',
+    CARN: 'carn',
+    FLYING: 'flying',
+    SMALL: 'small',
+    SCAVENGER: 'scavenger',
+    GIANT: 'giant',
+    INTELLIGENT: 'intelligent',
   };
 
   ME.GUILD_NAMES = {
-    herb: '草食獣',
-    carn: '肉食獣',
+    zooplankton: '動物プランクトン',
     fish: '魚群',
     mpred: '捕食魚',
+    herb: '草食獣',
+    carn: '肉食獣',
+    flying: '飛行種',
+    small: '小型種',
+    scavenger: '腐肉食種',
+    giant: '巨体種',
+    intelligent: '知性種',
+  };
+
+  ME.GUILD_PREFIX = {
+    zooplankton: 'Z',
+    fish: 'F',
+    mpred: 'P',
+    herb: 'H',
+    carn: 'C',
+    flying: 'A',
+    small: 'S',
+    scavenger: 'V',
+    giant: 'G',
+    intelligent: 'I',
+  };
+
+  ME.GUILD_ORDER = [
+    'zooplankton',
+    'fish',
+    'mpred',
+    'herb',
+    'carn',
+    'small',
+    'flying',
+    'scavenger',
+    'giant',
+    'intelligent',
+  ];
+
+  ME.isMarineGuild = function (g) {
+    return g === 'zooplankton' || g === 'fish' || g === 'mpred';
+  };
+
+  ME.isTerrestrialGuild = function (g) {
+    return !ME.isMarineGuild(g);
+  };
+
+  ME.ERAS = {
+    PRIMORDIAL: '原始海洋期',
+    FISH: '魚類の時代',
+    LANDFALL: '上陸期',
+    TERRESTRIAL: '陸上拡大期',
+    GIANT: '巨体種の時代',
+    INTELLIGENT: '知性種の時代',
   };
 
   ME.SEASONS = ['冬', '冬', '春', '春', '春', '夏', '夏', '夏', '秋', '秋', '秋', '冬'];
 
-  ME.REGION_BASE_NAMES = [
-    '西大陸',
-    '東大陸',
-    '北大陸',
-    '南大陸',
-    '中央諸島',
-    '外縁列島',
-    '極北台地',
-    '赤道諸島',
-    '環海孤島',
-  ];
-
-  ME.INITIAL_SPECIES = [
+  // Primordial Ocean initial species: ONLY marine zooplankton at Year 0!
+  ME.PRIMORDIAL_SPECIES = [
     {
-      id: 'H0',
-      code: 'H-01',
-      name: '草原草食獣（原種）',
-      guild: 'herb',
+      id: 'Z0',
+      code: 'Z-01',
+      name: '原始動物プランクトン',
+      guild: 'zooplankton',
+      diet: 'plankton',
       parentId: null,
       originYear: 0,
-      color: '#d9c98e',
-      baseTraits: { speed: 0.48, size: 0.48, coldTol: 0.45, heatTol: 0.48, nocturnal: 0.25 },
-      originBiome: 'plains',
-    },
-    {
-      id: 'C0',
-      code: 'C-01',
-      name: '平原肉食獣（原種）',
-      guild: 'carn',
-      parentId: null,
-      originYear: 0,
-      color: '#c95c48',
-      baseTraits: { speed: 0.58, size: 0.55, coldTol: 0.46, heatTol: 0.48, nocturnal: 0.45 },
-      originBiome: 'plains',
-    },
-    {
-      id: 'F0',
-      code: 'M-01',
-      name: '沿岸回遊魚（原種）',
-      guild: 'fish',
-      parentId: null,
-      originYear: 0,
-      color: '#8cc2bd',
-      baseTraits: { speed: 0.50, size: 0.35, coldTol: 0.50, heatTol: 0.50, nocturnal: 0.30 },
-      originBiome: 'ocean',
-    },
-    {
-      id: 'P0',
-      code: 'P-01',
-      name: '外洋捕食魚（原種）',
-      guild: 'mpred',
-      parentId: null,
-      originYear: 0,
-      color: '#d48b45',
-      baseTraits: { speed: 0.60, size: 0.65, coldTol: 0.50, heatTol: 0.50, nocturnal: 0.50 },
+      color: '#7da89f',
+      baseTraits: { speed: 0.20, size: 0.16, coldTol: 0.48, heatTol: 0.50, nocturnal: 0.35, sociality: 0.45 },
       originBiome: 'ocean',
     },
   ];
 
-  // Naturalistic, clearly distinguishable species colors for speciation
+  // Earth-derived naturalistic palettes per guild
   ME.SPECIES_PALETTES = {
-    herb: ['#e4e8e2', '#c8a66e', '#a8c28c', '#d4b483', '#b5b8a3', '#dfd0a8', '#98b498'],
-    carn: ['#a83e32', '#d47452', '#8f4a3d', '#c78846', '#e09a78', '#783c36', '#b85b3f'],
-    fish: ['#6ba8b5', '#9ed4be', '#7496bf', '#a3c9c7', '#5a8f96'],
-    mpred: ['#c96f32', '#e0a952', '#a85232', '#bf8548', '#8f5236'],
+    zooplankton: ['#7da89f', '#6b9a9e', '#8ab59e', '#7691a6'],
+    fish: ['#6ba8b5', '#92c9b8', '#7094bf', '#a3c9c7', '#5a8f96', '#84b2a8', '#6a89a8'],
+    mpred: ['#c97b3e', '#d9a452', '#a85a32', '#bf8548', '#b56338', '#8f5236'],
+    herb: ['#d9c98e', '#c8a66e', '#a8c28c', '#d4b483', '#b8bca6', '#dfd0a8', '#98b498', '#c4b898'],
+    carn: ['#c95c48', '#a83e32', '#d47452', '#94483a', '#c77c46', '#b8543d', '#823c34'],
+    flying: ['#d6d2c2', '#a8b8c2', '#c8b494', '#8ea498', '#c2a68a', '#b6c4ba'],
+    small: ['#c4b888', '#b09a74', '#9ab082', '#bfa892', '#a6a494', '#c9be9c'],
+    scavenger: ['#8e8274', '#7a6c5e', '#9c8c72', '#6e685c', '#a39178'],
+    giant: ['#6e8f64', '#9e7a48', '#846854', '#5c7a5c', '#a85a3e', '#7e8860'],
+    intelligent: ['#e6c88a', '#d4a46a', '#c9945a', '#dec07c'],
   };
 
   ME.clamp = function (v, lo, hi) {

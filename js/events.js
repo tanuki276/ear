@@ -2,26 +2,21 @@
   'use strict';
 
   const ME = (global.MiniEarth = global.MiniEarth || {});
-  const G = ME.GUILD;
 
   class EventSystem {
     constructor() {
-      this.vfx = []; // active non-blocking visual effects
+      this.vfx = [];
     }
 
     pushVFX(effect) {
       this.vfx.push(Object.assign({ age: 0, maxAge: 1.4 }, effect));
-      if (this.vfx.length > 60) {
-        this.vfx.shift();
-      }
+      if (this.vfx.length > 60) this.vfx.shift();
     }
 
     updateVFX(dt) {
       for (let i = this.vfx.length - 1; i >= 0; i--) {
         this.vfx[i].age += dt;
-        if (this.vfx[i].age >= this.vfx[i].maxAge) {
-          this.vfx.splice(i, 1);
-        }
+        if (this.vfx[i].age >= this.vfx[i].maxAge) this.vfx.splice(i, 1);
       }
     }
 
@@ -55,7 +50,6 @@
           const f = ME.clamp(1 - dist / radius, 0, 1);
 
           if (dist <= radius) {
-            // Crater depression + rim uplift
             if (dist < radius * 0.65) {
               world.elev[ti] = Math.max(-0.9, world.elev[ti] - 0.14 * f * p * 0.55);
               world.craterMask[ti] = Math.min(255, Math.max(world.craterMask[ti], Math.round(140 + 115 * f)));
@@ -69,13 +63,11 @@
             world.fertility[ti] = Math.max(0.35, world.fertility[ti] - 0.35 * f);
             world.snowCover[ti] = 0;
           } else if (world.elev[ti] >= climate.seaLevel && world.veg[ti] > 0.25) {
-            // Shockwave ignites outer forest ring
             world.fire[ti] = 0.9;
           }
         }
       }
 
-      // Kill organisms inside blast radius
       const killRad = radius * 1.28;
       let killed = 0;
       for (let i = 0; i < eco.agents.length; i++) {
@@ -90,17 +82,17 @@
           const killProb = d <= radius * 0.8 ? 0.98 : 0.72;
           if (sim.rng.next() < killProb) {
             a.alive = false;
+            eco.recordDeath(a.speciesId, 'disaster');
             killed++;
           }
         }
       }
 
-      // Compact & recount
       eco.agents = eco.agents.filter((a) => a.alive);
       eco.recentDisasterCause = { cause: `${label}衝突（${loc}）`, year: sim.year };
-      eco.recomputeSpeciesStats(sim.year, (type, payload) => sim.handleEcoEvent(type, payload));
+      eco.triggerRadiationBoost(45);
+      eco.recomputeSpeciesStats(sim.year, climate, (type, payload) => sim.handleEcoEvent(type, payload), true);
 
-      // Inject atmospheric dust (meteor winter!)
       climate.aerosol = ME.clamp(climate.aerosol + aerosolAdd, 0, 1.15);
       world.recomputeRegions(climate.seaLevel, false);
       climate.updateClimate(world, sim.year, sim.tickInYear, sim.rng, false);
@@ -153,12 +145,11 @@
           if (world.elev[ti] >= climate.seaLevel) {
             if (world.burnTimer[ti] > 0) {
               world.burnTimer[ti] = Math.max(0, world.burnTimer[ti] - 6);
-            } else {
+            } else if (climate.landPlantStage >= 1) {
               world.veg[ti] = Math.min(0.95, world.veg[ti] + 0.14 * f);
               if (world.veg[ti] > 0.14 && world.vegStage[ti] === 0) world.vegStage[ti] = 1;
               greenedCells++;
             }
-            // Prolonged heavy rain on saturated lowland causes flooding!
             if (world.rainBoost[ti] > 0.62 && world.elev[ti] - climate.seaLevel < 0.16) {
               world.floodTimer[ti] = Math.max(world.floodTimer[ti], 10);
               floodedCells++;
@@ -167,22 +158,22 @@
         }
       }
 
-      // If flooding occurred, wash away some lowland agents
       let floodLosses = 0;
       if (floodedCells >= 6) {
         for (let i = 0; i < eco.agents.length; i++) {
           const a = eco.agents[i];
-          if (!a.alive || a.guild === G.FISH || a.guild === G.MPRED) continue;
+          if (!a.alive || ME.isMarineGuild(a.guild) || a.guild === ME.GUILD.FLYING) continue;
           const ax = ME.wrapX(Math.floor(a.x));
           const ay = ME.clampY(Math.floor(a.y));
           if (world.floodTimer[ay * W + ax] > 0 && sim.rng.next() < 0.42) {
             a.alive = false;
+            eco.recordDeath(a.speciesId, 'disaster');
             floodLosses++;
           }
         }
         if (floodLosses > 0) {
           eco.agents = eco.agents.filter((a) => a.alive);
-          eco.recomputeSpeciesStats(sim.year, (type, payload) => sim.handleEcoEvent(type, payload));
+          eco.recomputeSpeciesStats(sim.year, climate, (type, payload) => sim.handleEcoEvent(type, payload), true);
         }
       }
 
@@ -253,7 +244,12 @@
     triggerKaiju(sim, x, y, variant = null) {
       const cx = ME.wrapX(Math.floor(x));
       const cy = ME.clampY(Math.floor(y));
-      const k = sim.eco.spawnKaiju(cx + 0.5, cy + 0.5, sim.world, sim.climate, sim.year, sim.rng, variant);
+      // During Primordial Ocean era (before landfall), favor marine kaiju if clicked near water or automatically
+      let forced = variant;
+      if (!forced && sim.eco.milestones.landfall === null && sim.world.elev[cy * sim.world.W + cx] < sim.climate.seaLevel) {
+        forced = { morph: 'marine' };
+      }
+      const k = sim.eco.spawnKaiju(cx + 0.5, cy + 0.5, sim.world, sim.climate, sim.year, sim.rng, forced);
       const loc = sim.world.getLocationName(cx, cy);
       const morphJp = { terrestrial: '陸上型', flying: '飛行型', marine: '海棲型' }[k.morph];
       const behJp = k.behavior === 'predator' ? '捕食性' : '無差別破壊性';
@@ -278,7 +274,6 @@
       const ci = cy * W + cx;
       const loc = world.getLocationName(cx, cy);
 
-      // Raise volcanic cone (can even create volcanic island in shallow sea!)
       world.elev[ci] = Math.min(0.88, Math.max(climate.seaLevel + 0.36, world.elev[ci] + 0.28));
       world.volcanoMask[ci] = 1;
 
@@ -300,7 +295,6 @@
             world.veg[ti] = 0;
             world.vegStage[ti] = 0;
             world.burnTimer[ti] = Math.max(world.burnTimer[ti], Math.round(24 + 16 * f));
-            // Volcanic soil yields long-term fertility bonus after cooling!
             world.fertility[ti] = Math.min(1.85, Math.max(world.fertility[ti], 1.55));
           } else if (world.elev[ti] >= climate.seaLevel) {
             const f = 1 - (d - lavaRad) / (ashRad - lavaRad);
@@ -313,7 +307,6 @@
         }
       }
 
-      // Casualties near eruption
       let killed = 0;
       for (let i = 0; i < eco.agents.length; i++) {
         const a = eco.agents[i];
@@ -324,14 +317,15 @@
         const dy = a.y - cy;
         if (Math.hypot(dx, dy) <= lavaRad * 1.45) {
           a.alive = false;
+          eco.recordDeath(a.speciesId, 'disaster');
           killed++;
         }
       }
       eco.agents = eco.agents.filter((a) => a.alive);
       eco.recentDisasterCause = { cause: `火山噴火（${loc}）`, year: sim.year };
-      eco.recomputeSpeciesStats(sim.year, (type, payload) => sim.handleEcoEvent(type, payload));
+      eco.triggerRadiationBoost(30);
+      eco.recomputeSpeciesStats(sim.year, climate, (type, payload) => sim.handleEcoEvent(type, payload), true);
 
-      // Volcanic winter aerosol + slight long-term CO2 outgassing
       climate.aerosol = ME.clamp(climate.aerosol + 0.34, 0, 1.15);
       climate.co2 = ME.clamp(climate.co2 + 24, 140, 1400);
       world.recomputeRegions(climate.seaLevel, false);
@@ -386,8 +380,9 @@
       const climate = sim.climate;
       if (climate.iceAgeActive === active) return { active };
       climate.iceAgeActive = active;
+      sim.eco.triggerRadiationBoost(55);
       if (active) {
-        sim.eco.recentDisasterCause = { cause: '氷河期・寒冷化', year: sim.year };
+        sim.eco.recentDisasterCause = { cause: '寒冷死・氷河期', year: sim.year };
         sim.addChronicle(
           'iceAge',
           `氷河期へ移行。全球気温の大幅低下と海面低下が進行中（現在平均 ${climate.meanTemp.toFixed(1)}°C）。`,
@@ -405,15 +400,14 @@
 
     triggerWarming(sim, deltaCO2 = 150, deltaForcing = 1.6) {
       const climate = sim.climate;
-      if (climate.iceAgeActive) {
-        climate.iceAgeActive = false;
-      }
+      if (climate.iceAgeActive) climate.iceAgeActive = false;
       const beforeTemp = climate.meanTemp;
       climate.co2 = ME.clamp(climate.co2 + deltaCO2, 140, 1400);
       climate.warmingForcing = ME.clamp(climate.warmingForcing + deltaForcing, -4, 9.5);
       climate.updateClimate(sim.world, sim.year, sim.tickInYear, sim.rng, false);
       const afterTemp = climate.meanTemp;
-      sim.eco.recentDisasterCause = { cause: '急激な温暖化・乾燥化', year: sim.year };
+      sim.eco.recentDisasterCause = { cause: '高温死・温暖化', year: sim.year };
+      sim.eco.triggerRadiationBoost(45);
 
       sim.addChronicle(
         'warming',
@@ -430,20 +424,19 @@
       const W = world.W;
       const H = world.H;
 
-      // Choose species: specified > first extinct > H0
       let sp = speciesId ? eco.speciesMap.get(speciesId) : null;
       if (!sp) {
         sp = eco.species.find((s) => s.extinctYear !== null) || eco.species[0];
       }
       if (!sp) return { spawned: 0 };
 
-      const isMarine = sp.guild === G.FISH || sp.guild === G.MPRED;
+      const isMarine = ME.isMarineGuild(sp.guild);
+      const isFlying = sp.guild === ME.GUILD.FLYING;
       const cx = ME.wrapX(Math.floor(x));
       const cy = ME.clampY(Math.floor(y));
 
-      // Search nearest valid habitat cell within radius 14
-      let anchorX = -1;
-      let anchorY = -1;
+      let anchorX = isFlying ? cx : -1;
+      let anchorY = isFlying ? cy : -1;
       for (let r = 0; r <= 14 && anchorX === -1; r++) {
         for (let dy = -r; dy <= r && anchorX === -1; dy++) {
           const ty = cy + dy;
@@ -468,20 +461,20 @@
         const sx = ME.wrapX(anchorX + sim.rng.range(-1.8, 1.8));
         const sy = ME.clamp(anchorY + sim.rng.range(-1.8, 1.8), 1, H - 2);
         const si = Math.floor(sy) * W + Math.floor(sx);
-        const ok = isMarine ? world.elev[si] < climate.seaLevel : world.elev[si] >= climate.seaLevel;
+        const ok = isFlying || (isMarine ? world.elev[si] < climate.seaLevel : world.elev[si] >= climate.seaLevel);
         const fx = ok ? sx : anchorX + 0.5;
         const fy = ok ? sy : anchorY + 0.5;
         const ag = eco.spawnAgent(sp.id, fx, fy, sp.baseTraits, sim.rng, world, false);
         if (ag) {
-          ag.age = 1.8; // ready to breed soon
-          ag.energy = 72;
+          ag.age = 1.8;
+          ag.energy = sp.guild === ME.GUILD.GIANT ? 110 : 74;
           spawned++;
         }
       }
 
-      eco.recomputeSpeciesStats(sim.year, null);
+      eco.recomputeSpeciesStats(sim.year, climate, null, true);
       this.pushVFX({ type: 'reintroduce', x: anchorX + 0.5, y: anchorY + 0.5, radius: 4.5, maxAge: 1.3 });
-      const loc = world.getLocationName(anchorX, anchorY);
+      const loc = world.getLocationNameForGuild(anchorX, anchorY, isMarine);
       sim.addChronicle(
         'reintroduce',
         `${loc}へ「${sp.name}」を再導入（放流個体数 ${spawned}体）。`,

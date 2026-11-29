@@ -6,7 +6,7 @@
   function boot() {
     const sim = new ME.Simulation(20260419);
 
-    // Attempt auto-restore from localStorage (`mini_earth_v1`)
+    // Attempt auto-restore from localStorage (`mini_earth_v1`), only if compatible v3 schema or fallback safely
     ME.Storage.loadAuto(sim);
 
     const earthCanvas = document.getElementById('earth-canvas');
@@ -18,10 +18,11 @@
     const charts = new ME.Charts(popCanvas, climateCanvas, phyloCanvas);
     const ui = new ME.UIController(sim, renderer, charts);
 
-    // Adaptive performance loop: smoothly maintains simulation speed & drops visual density if frame > 40ms
+    // Non-blocking adaptive loop with real batching for 32x & 64x speeds!
     let lastTime = performance.now();
     let tickAccum = 0;
     let uiTimer = 0;
+    let renderSkip = 0;
     let autoSaveYear = sim.year;
     let slowFrames = 0;
 
@@ -30,38 +31,74 @@
       lastTime = now;
 
       const tStart = performance.now();
+      const sp = sim.speed;
 
-      if (sim.speed > 0) {
-        // Base 1x = 12 ticks/sec (1 year/sec); 4x = 4 yrs/sec; 16x = 16 yrs/sec
-        const ticksPerSec = sim.speed * 12;
-        tickAccum += dt * ticksPerSec;
-        const maxTicksPerFrame = sim.speed >= 16 ? 12 : sim.speed >= 4 ? 4 : 2;
-        let ran = 0;
-        while (tickAccum >= 1 && ran < maxTicksPerFrame) {
-          sim.stepTick();
-          tickAccum -= 1;
-          ran++;
+      if (sp > 0) {
+        if (sp >= 64) {
+          // 64x Ultra-fast non-blocking batch mode: compute multi-year burst within ~26ms budget per frame!
+          // Skips intermediate rendering so actual throughput hits 64+ years/sec even on mobile without locking UI.
+          const budgetMs = 26;
+          let ran = 0;
+          const targetMaxTicks = 96; // up to 8 years per frame slice
+          while (ran < targetMaxTicks && performance.now() - tStart < budgetMs) {
+            sim.stepTick();
+            ran++;
+          }
+          renderSkip++;
+        } else if (sp >= 32) {
+          // 32x High-speed batch mode (~20ms frame budget, renders every 3rd frame)
+          const budgetMs = 20;
+          let ran = 0;
+          const targetMaxTicks = 48; // up to 4 years per frame slice
+          while (ran < targetMaxTicks && performance.now() - tStart < budgetMs) {
+            sim.stepTick();
+            ran++;
+          }
+          renderSkip++;
+        } else {
+          // 1x, 4x, 16x smooth realtime rates
+          const ticksPerSec = sp * 12;
+          tickAccum += dt * ticksPerSec;
+          const maxTicksPerFrame = sp >= 16 ? 12 : sp >= 4 ? 4 : 2;
+          let ran = 0;
+          while (tickAccum >= 1 && ran < maxTicksPerFrame) {
+            sim.stepTick();
+            tickAccum -= 1;
+            ran++;
+          }
+          if (tickAccum > maxTicksPerFrame) tickAccum = 0;
+          renderSkip = 0;
         }
-        if (tickAccum > maxTicksPerFrame) tickAccum = 0;
+      } else {
+        renderSkip = 0;
       }
 
       sim.events.updateVFX(dt);
-      renderer.render(sim, dt);
+
+      // Render canvas every frame at <=16x, every 3rd frame at 32x, every 6th frame at 64x
+      const shouldRender = sp < 32 || (sp === 32 && renderSkip % 3 === 0) || (sp >= 64 && renderSkip % 6 === 0);
+      if (shouldRender) {
+        renderer.render(sim, dt);
+      }
 
       const frameMs = performance.now() - tStart;
-      if (frameMs > 42) {
-        slowFrames++;
-        if (slowFrames >= 10) renderer.lowQuality = true;
-      } else if (frameMs < 18 && slowFrames > 0) {
-        slowFrames = Math.max(0, slowFrames - 1);
-        if (slowFrames === 0) renderer.lowQuality = false;
+      if (sp < 32) {
+        if (frameMs > 42) {
+          slowFrames++;
+          if (slowFrames >= 10) renderer.lowQuality = true;
+        } else if (frameMs < 18 && slowFrames > 0) {
+          slowFrames = Math.max(0, slowFrames - 1);
+          if (slowFrames === 0) renderer.lowQuality = false;
+        }
       }
 
       uiTimer += dt;
-      if (uiTimer >= 0.28) {
+      const uiInterval = sp >= 64 ? 0.35 : 0.28;
+      if (uiTimer >= uiInterval) {
         uiTimer = 0;
         ui.syncAll(false);
-        if (sim.year - autoSaveYear >= 10) {
+        const saveStep = sp >= 32 ? 25 : 10;
+        if (sim.year - autoSaveYear >= saveStep) {
           autoSaveYear = sim.year;
           ME.Storage.saveAuto(sim);
         }
@@ -70,7 +107,6 @@
       requestAnimationFrame(frame);
     }
 
-    // Save on page hide / unload
     window.addEventListener('beforeunload', () => ME.Storage.saveAuto(sim));
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) ME.Storage.saveAuto(sim);
@@ -90,6 +126,31 @@
       getSeed() {
         return sim.seed;
       },
+      getEra() {
+        return { bioEra: sim.bioEra, climateEra: sim.climate.getClimateEraLabel(), history: sim.eraHistory.slice() };
+      },
+      getMilestones() {
+        return JSON.parse(JSON.stringify(sim.eco.milestones));
+      },
+      getTectonics() {
+        return {
+          plates: sim.tectonics.plates.length,
+          splits: sim.tectonics.splitCount,
+          collisions: sim.tectonics.collisionCount,
+          splitHistory: sim.tectonics.splitHistory.slice(),
+          collisionHistory: sim.tectonics.collisionHistory.slice(),
+          islands: sim.tectonics.islands.map((i) => ({
+            id: i.id,
+            name: i.name,
+            birthYear: i.birthYear,
+            sunkYear: i.sunkYear,
+            colonized: i.colonized,
+            colonizedYear: i.colonizedYear,
+            firstColonizer: i.firstColonizer,
+            dead: i.dead,
+          })),
+        };
+      },
       getAverageTemp() {
         return sim.getStats().globalTemp;
       },
@@ -99,13 +160,7 @@
       getPopulations() {
         const counts = sim.eco.getCounts();
         const bio = sim.computeBiomassMeans();
-        return {
-          herbivore: counts.herbivore,
-          carnivore: counts.carnivore,
-          fish: counts.fish,
-          marinePredator: counts.marinePredator,
-          totalAgents: counts.totalAgents,
-          kaiju: counts.kaiju,
+        return Object.assign({}, counts, {
           vegMean: bio.vegMean,
           vegTotal: bio.vegTotal,
           planktonMean: bio.planktonMean,
@@ -115,11 +170,14 @@
             code: s.code,
             name: s.name,
             guild: s.guild,
+            diet: s.diet,
+            techStage: s.techStage,
             count: s.count,
             extinctYear: s.extinctYear,
+            extinctCause: s.extinctCause,
             meanTraits: Object.assign({}, s.meanTraits),
           })),
-        };
+        });
       },
       getSpecies() {
         return sim.eco.species.map((s) => ({
@@ -127,6 +185,8 @@
           code: s.code,
           name: s.name,
           guild: s.guild,
+          diet: s.diet,
+          techStage: s.techStage,
           parentId: s.parentId,
           originYear: s.originYear,
           extinctYear: s.extinctYear,

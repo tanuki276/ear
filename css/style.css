@@ -440,6 +440,19 @@ body {
   pointer-events: none;
 }
 
+.fast-banner {
+  position: absolute;
+  top: 6px;
+  left: 34px;
+  background: rgba(28, 25, 18, 0.92);
+  border: 1px solid var(--accent);
+  color: #f0e4c8;
+  padding: 2px 7px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
 .cell-telemetry {
   height: 24px;
   line-height: 24px;
@@ -587,6 +600,22 @@ body {
 .phylo-canvas-wrap canvas {
   display: block;
   width: 100%;
+}
+
+.species-filters {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+}
+
+.sp-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr;
+  gap: 4px;
 }
 
 .species-list {
@@ -897,13 +926,18 @@ body {
   .brand-block {
     order: 1;
     border-right: none;
-    padding: 5px 8px;
+    padding: 4px 6px;
   }
 
   .time-controls {
     order: 2;
     margin-left: auto;
-    padding: 4px 6px;
+    padding: 3px 4px;
+    gap: 2px;
+  }
+
+  .ctrl-sep {
+    display: none;
   }
 
   .telemetry-strip {
@@ -912,16 +946,17 @@ body {
     width: 100%;
     border-top: 1px solid var(--rule);
     display: grid;
-    grid-template-columns: 1.3fr 1fr 0.85fr;
+    grid-template-columns: 1.05fr 1.4fr 0.8fr;
     background: var(--bg-base);
   }
 
   .sys-title {
-    font-size: 11px;
+    font-size: 10px;
+    letter-spacing: 0.04em;
   }
 
   .metric-cell {
-    padding: 3px 7px;
+    padding: 3px 6px;
     border-right: 1px solid var(--rule);
   }
 
@@ -934,12 +969,16 @@ body {
   }
 
   .m-val {
-    font-size: 11px;
+    font-size: 10.5px;
+  }
+
+  .m-sub {
+    font-size: 9px;
   }
 
   .ctrl-btn {
-    padding: 3px 6px;
-    font-size: 10px;
+    padding: 3px 4.5px;
+    font-size: 9.5px;
   }
 
   .workspace {

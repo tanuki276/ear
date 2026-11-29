@@ -479,7 +479,7 @@
     drawAgents(ctx, sim, mr, cellW, cellH) {
       const agents = sim.eco.agents;
       const spMap = sim.eco.speciesMap;
-      const step = this.lowQuality && agents.length > 1200 ? 2 : 1;
+      const step = this.lowQuality && agents.length > 1000 ? 2 : 1;
       const baseScale = Math.max(0.75, Math.min(1.6, cellW / 8));
 
       for (let i = 0; i < agents.length; i += step) {
@@ -490,22 +490,38 @@
 
         const px = mr.x + a.x * cellW;
         const py = mr.y + a.y * cellH;
-        const sz = (1.8 + a.traits.size * 2.2) * baseScale;
+        const g = a.guild;
+        const sz = (1.6 + a.traits.size * 2.1) * baseScale;
 
         ctx.fillStyle = a.infected > 0 ? '#d9534f' : sp.color;
 
-        if (a.guild === G.HERB) {
-          // Crisp circle for herbivores
+        if (g === G.ZOOPLANKTON) {
+          // Tiny marine plankton speck
+          ctx.fillRect(px - 1, py - 1, 2.1, 2.1);
+        } else if (g === G.FISH) {
+          ctx.fillRect(px - sz, py - sz * 0.42, sz * 2, sz * 0.85);
+        } else if (g === G.MPRED) {
+          ctx.beginPath();
+          ctx.moveTo(px + sz * 1.45, py);
+          ctx.lineTo(px - sz * 1.1, py - sz * 0.88);
+          ctx.lineTo(px - sz * 1.1, py + sz * 0.88);
+          ctx.closePath();
+          ctx.fill();
+        } else if (g === G.HERB) {
           ctx.beginPath();
           ctx.arc(px, py, sz, 0, Math.PI * 2);
           ctx.fill();
-          if (sz >= 2.2) {
+          if (sz >= 2.0) {
             ctx.strokeStyle = 'rgba(15, 18, 16, 0.65)';
             ctx.lineWidth = 0.7;
             ctx.stroke();
           }
-        } else if (a.guild === G.CARN) {
-          // Diamond / predator triangle for carnivores
+        } else if (g === G.SMALL) {
+          // Compact fast small/insular circle
+          ctx.beginPath();
+          ctx.arc(px, py, Math.max(1.4, sz * 0.72), 0, Math.PI * 2);
+          ctx.fill();
+        } else if (g === G.CARN) {
           ctx.beginPath();
           ctx.moveTo(px, py - sz * 1.35);
           ctx.lineTo(px + sz * 1.15, py);
@@ -516,25 +532,66 @@
           ctx.strokeStyle = 'rgba(15, 18, 16, 0.8)';
           ctx.lineWidth = 0.7;
           ctx.stroke();
-        } else if (a.guild === G.FISH) {
-          // Horizontal chevron / bar for fish schools
-          ctx.fillRect(px - sz, py - sz * 0.45, sz * 2, sz * 0.9);
-        } else {
-          // Larger marine predator wedge
+        } else if (g === G.FLYING) {
+          // Swept bird/pterosaur V-wing silhouette
+          ctx.strokeStyle = a.infected > 0 ? '#d9534f' : sp.color;
+          ctx.lineWidth = 1.35;
           ctx.beginPath();
-          ctx.moveTo(px + sz * 1.5, py);
-          ctx.lineTo(px - sz * 1.1, py - sz * 0.9);
-          ctx.lineTo(px - sz * 1.1, py + sz * 0.9);
+          ctx.moveTo(px - sz * 1.35, py - sz * 0.45);
+          ctx.lineTo(px, py + sz * 0.35);
+          ctx.lineTo(px + sz * 1.35, py - sz * 0.45);
+          ctx.stroke();
+        } else if (g === G.SCAVENGER) {
+          // Distinct hollow square / scavenger badge
+          const s2 = sz * 0.9;
+          ctx.fillRect(px - s2, py - s2, s2 * 2, s2 * 2);
+          ctx.strokeStyle = '#141716';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(px - s2, py - s2, s2 * 2, s2 * 2);
+        } else if (g === G.GIANT) {
+          // Oversized dinosaur-class silhouette (clearly larger than normal species!)
+          const gsz = (3.8 + a.traits.size * 2.4) * baseScale;
+          ctx.beginPath();
+          if (sp.diet === 'giant_carn') {
+            ctx.moveTo(px, py - gsz * 1.2);
+            ctx.lineTo(px + gsz * 1.05, py + gsz * 0.85);
+            ctx.lineTo(px - gsz * 1.05, py + gsz * 0.85);
+          } else {
+            ctx.arc(px, py, gsz, 0, Math.PI * 2);
+          }
           ctx.closePath();
           ctx.fill();
+          ctx.strokeStyle = '#e8e2cc';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        } else if (g === G.INTELLIGENT) {
+          // Upright hex/beacon marker for intelligent species (+ ember ring at Stage 3 fire use!)
+          const isz = (2.6 + a.traits.size * 1.6) * baseScale;
+          if (sp.techStage >= 3) {
+            ctx.strokeStyle = 'rgba(222, 126, 56, 0.8)';
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.arc(px, py, isz + 2.2, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.moveTo(px, py - isz * 1.25);
+          ctx.lineTo(px + isz, py);
+          ctx.lineTo(px + isz * 0.55, py + isz * 1.1);
+          ctx.lineTo(px - isz * 0.55, py + isz * 1.1);
+          ctx.lineTo(px - isz, py);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = '#141716';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
         }
 
-        // Selected organism highlight reticle
         if (this.selectedAgentId === a.id) {
           ctx.strokeStyle = '#e8c47a';
           ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.arc(px, py, sz + 5, 0, Math.PI * 2);
+          ctx.arc(px, py, Math.max(5, sz + 5), 0, Math.PI * 2);
           ctx.stroke();
         }
       }

@@ -9,16 +9,21 @@
       this.co2 = 280;            // ppm (baseline 280)
       this.aerosol = 0.0;        // 0..1 volcanic/meteor cooling dust
       this.iceAgeActive = false;
-      this.iceAgeStrength = 0.0; // smooth 0..1 ramp over ~20 years
+      this.iceAgeStrength = 0.0; // smooth 0..1 ramp over ~18 years
       this.warmingForcing = 0.0; // extra player warming offset (°C)
       this.globalPrecipMod = 1.0;
 
-      this.seaLevel = 0.0;       // -0.11 (ice age) .. +0.10 (hothouse)
+      this.seaLevel = 0.0;       // -0.105 (ice age) .. +0.095 (hothouse)
       this.lastRegionSeaLevel = 0.0;
       this.meanTemp = 14.5;
       this.meanPrecip = 100;     // % index
-      this.iceFraction = 0.10;
+      this.iceFraction = 0.08;
       this.dayPhase = 0.35;      // 0..1 (0.5 = noon, 0/1 = midnight)
+
+      // Primordial Plant Landfall state: 0 = barren land, 1 = coastal colonization, 2 = inland expansion
+      this.landPlantStage = 0;
+      this.coastalAlgaeAccum = 0;
+      this.plantLandfallYear = null;
 
       this.activeWildfires = 0;
       this.wildfireAreaAccum = 0;
@@ -27,9 +32,20 @@
       this.wildfireReportCooldown = 0;
     }
 
-    initWorldClimate(world) {
-      // Run one clean climate initialization and seed lush initial vegetation & plankton
-      this.updateClimate(world, 0, 3, null, true); // spring start
+    getClimateEraLabel() {
+      if (this.aerosol >= 0.35) return '衝突・火山冬';
+      if (this.iceAgeActive || this.iceAgeStrength >= 0.35) return '氷河期';
+      if (this.meanTemp >= 18.0) return '高温期';
+      if (this.meanTemp <= 8.5) return '寒冷期';
+      return '温暖安定期';
+    }
+
+    initWorldClimate(world, primordial = true) {
+      this.landPlantStage = primordial ? 0 : 2;
+      this.coastalAlgaeAccum = 0;
+      this.plantLandfallYear = primordial ? null : 0;
+
+      this.updateClimate(world, 0, 3, null, true);
       const N = world.N;
       for (let i = 0; i < N; i++) {
         const e = world.elev[i];
@@ -38,18 +54,16 @@
         if (e < this.seaLevel) {
           world.veg[i] = 0;
           world.vegStage[i] = 0;
-          const tempOpt = Math.max(0.15, 1 - Math.abs(temp - 14) / 26);
-          world.plankton[i] = ME.clamp(0.35 + world.upwelling[i] * 0.45 * tempOpt, 0.08, 0.92);
+          const tempOpt = Math.max(0.18, 1 - Math.abs(temp - 15) / 28);
+          world.plankton[i] = ME.clamp(0.42 + world.upwelling[i] * 0.45 * tempOpt, 0.12, 0.94);
         } else {
           world.plankton[i] = 0;
-          if (temp > 1 && moist > 0.22 && e < 0.48) {
+          if (!primordial && temp > 1 && moist > 0.22 && e < 0.48) {
             const suitability = ME.clamp((moist - 0.16) / 0.65, 0, 1) * ME.clamp(1 - Math.abs(temp - 18) / 22, 0.1, 1);
             world.veg[i] = ME.clamp(suitability * 0.88, 0.05, 0.92);
             world.vegStage[i] = world.veg[i] > 0.62 ? 3 : world.veg[i] > 0.32 ? 2 : 1;
-          } else if (temp > -2 && moist > 0.15 && e < 0.52) {
-            world.veg[i] = 0.14;
-            world.vegStage[i] = 1;
           } else {
+            // Primordial barren land!
             world.veg[i] = 0;
             world.vegStage[i] = 0;
           }
@@ -58,41 +72,34 @@
       this.classifyTerrain(world);
     }
 
-    updateClimate(world, year, tickInYear, rng, initOnly = false, onWildfireEvent = null) {
+    updateClimate(world, year, tickInYear, rng, initOnly = false, onClimateEvent = null) {
       const W = world.W;
       const H = world.H;
       const N = world.N;
 
       // 1. Global atmospheric state evolution
       if (!initOnly) {
-        // Ice age smoothly ramps over ~18 years (216 ticks)
         const targetIce = this.iceAgeActive ? 1.0 : 0.0;
         const rampRate = this.iceAgeActive ? 0.009 : 0.012;
         this.iceAgeStrength += (targetIce - this.iceAgeStrength) * rampRate;
         if (Math.abs(targetIce - this.iceAgeStrength) < 0.001) this.iceAgeStrength = targetIce;
 
-        // Atmospheric aerosols settle exponentially (~3-5 year half-life)
         this.aerosol *= 0.975;
         if (this.aerosol < 0.001) this.aerosol = 0;
 
-        // CO2 slow natural carbon-silicate weathering drift back toward 280 ppm (very slow, centuries)
         this.co2 += (280 - this.co2) * 0.00045;
-        // Ice age draws down CO2 slightly; warming releases CO2 slightly
         if (this.iceAgeActive && this.co2 > 190) this.co2 -= 0.12;
         this.co2 = ME.clamp(this.co2, 140, 1400);
 
-        // Warming forcing decays slowly only if not sustained
         this.warmingForcing *= 0.9992;
       }
 
-      // Radiative forcing (°C)
       const co2Forcing = 3.2 * Math.log2(this.co2 / 280);
       const iceAgeForcing = -9.6 * this.iceAgeStrength;
       const aerosolCooling = -10.5 * this.aerosol;
-      const albedoFeedback = (0.11 - this.iceFraction) * 6.5; // more ice -> cooler
+      const albedoFeedback = (0.10 - this.iceFraction) * 6.0;
       const globalOffset = co2Forcing + iceAgeForcing + aerosolCooling + this.warmingForcing + albedoFeedback;
 
-      // Target sea level responds with glacial inertia to globalOffset
       if (!initOnly) {
         const targetSea = ME.clamp(globalOffset * 0.0105, -0.105, 0.095);
         this.seaLevel += (targetSea - this.seaLevel) * 0.014;
@@ -102,8 +109,7 @@
         }
       }
 
-      // Seasonal phase: tick 0 = Jan (winter NH), tick 6 = Jul (summer NH)
-      const seasonAngle = ((tickInYear - 3) / ME.TICKS_PER_YEAR) * Math.PI * 2; // +1 in NH summer (tick 6), -1 in NH winter (tick 0)
+      const seasonAngle = ((tickInYear - 3) / ME.TICKS_PER_YEAR) * Math.PI * 2;
       const seasonSin = Math.sin(seasonAngle);
 
       // 2. Temperature per cell (latitude x season x globalOffset x elevation)
@@ -112,24 +118,19 @@
 
       for (let y = 0; y < H; y++) {
         const ny = y / (H - 1);
-        const signedLat = 1 - 2 * ny; // +1 north pole .. -1 south pole
+        const signedLat = 1 - 2 * ny;
         const absLat = Math.abs(signedLat);
-        // Realistic Earth latitudinal temperature profile: ~31°C equator, ~-8°C poles -> ~14.8°C global mean
-        const latTemp = 31.2 - 39.0 * Math.pow(absLat, 1.52);
-        // Seasonal swing grows with latitude
-        const seasonalSwing = signedLat * seasonSin * (3.5 + 13.0 * absLat);
+        const latTemp = 31.6 - 38.8 * Math.pow(absLat, 1.52);
+        const seasonalSwing = signedLat * seasonSin * (3.5 + 12.8 * absLat);
 
         for (let x = 0; x < W; x++) {
           const i = y * W + x;
           const e = world.elev[i];
           const isLand = e >= seaLevel;
           const alt = isLand ? Math.max(0, e - seaLevel) : 0;
-          const lapse = alt * 26.0; // Mountains are significantly colder
+          const lapse = alt * 25.5;
           const modSeason = isLand ? seasonalSwing : seasonalSwing * 0.42;
-
-          // Subtle volcanic heat on active volcano/fresh lava
           const lavaHeat = world.burnTimer[i] > 18 ? 6.0 : 0;
-
           const t = latTemp + modSeason + globalOffset - lapse + lavaHeat;
           world.temp[i] = t;
           tempSum += t;
@@ -137,27 +138,21 @@
       }
       this.meanTemp = tempSum / N;
 
-      // 3. Moisture & Orographic Rain Shadow (prevailing winds carry moisture from ocean over mountains)
+      // 3. Moisture & Orographic Rain Shadow
       let precipSum = 0;
       const warmEvapFactor = ME.clamp(1.0 + (this.meanTemp - 14.8) * 0.022 - this.aerosol * 0.25, 0.55, 1.35);
 
       for (let y = 0; y < H; y++) {
         const ny = y / (H - 1);
         const absLat = Math.abs(ny - 0.5) * 2;
-        // ITCZ wet belt near equator + mid-latitude storm track; subtropical dry belt ~0.22-0.40
         const latMoistBase =
           absLat < 0.16 ? 0.92 :
           absLat < 0.36 ? 0.46 + (absLat - 0.16) * 0.65 :
           absLat < 0.76 ? 0.80 : 0.56;
-
-        // Seasonal monsoon shift
         const itczShift = Math.sin(seasonAngle) * 0.08 * (1 - 2 * ny);
-
-        // Prevailing wind direction: trade winds westward near equator, westerlies eastward in mid-latitudes
         const windDir = absLat < 0.34 ? -1 : 1;
         let airMoist = 0.86 * warmEvapFactor;
 
-        // Double wrap pass for seamless cylindrical rain shadow
         const startX = windDir > 0 ? 0 : W - 1;
         for (let step = 0; step < W + 24; step++) {
           const x = ME.wrapX(startX + windDir * step);
@@ -169,12 +164,9 @@
           if (e < seaLevel) {
             const icePenalty = world.temp[i] < -2 ? 0.45 : 1.0;
             airMoist = Math.min(1.0, airMoist + 0.18 * warmEvapFactor * icePenalty);
-            if (step >= 24) {
-              world.moisture[i] = 1.0;
-            }
+            if (step >= 24) world.moisture[i] = 1.0;
           } else {
             const slope = Math.max(0, e - prevE);
-            // Orographic lift dumps rain on windward slope & depletes air mass for leeward rain shadow!
             const oroRain = slope * 2.4;
             const localM = ME.clamp(
               airMoist * 0.82 * (0.58 + 0.52 * latMoistBase) + oroRain + itczShift + world.rainBoost[i],
@@ -190,19 +182,17 @@
         }
       }
 
-      // Compute precip index relative to baseline (~100%)
       const landApprox = Math.max(1, world.landCount || N * 0.42);
       this.meanPrecip = Math.round((precipSum / landApprox) * 185);
 
       if (initOnly) return;
 
-      // 4. Vegetation growth, succession, snow cover, plankton, wildfires, & decay of local anomalies
-      this.updateBiomesAndFire(world, year, tickInYear, rng, onWildfireEvent);
+      this.updateBiomesAndFire(world, year, tickInYear, rng, onClimateEvent);
       this.classifyTerrain(world);
       world.dirtyTerrain = true;
     }
 
-    updateBiomesAndFire(world, year, tickInYear, rng, onWildfireEvent) {
+    updateBiomesAndFire(world, year, tickInYear, rng, onClimateEvent) {
       const W = world.W;
       const H = world.H;
       const N = world.N;
@@ -212,11 +202,17 @@
       let fireCells = 0;
       let fireSumX = 0;
       let fireSumY = 0;
+      let vegLandCount = 0;
+      let coastalAlgaeTick = 0;
+      let firstPlantX = -1;
+      let firstPlantY = -1;
+
+      // Snapshot veg for spatial spreading during coastal plant colonization (landPlantStage === 1)
+      const prevVeg = this.landPlantStage === 1 ? new Float32Array(world.veg) : null;
 
       for (let y = 0; y < H; y++) {
         const ny = y / (H - 1);
         const signedLat = 1 - 2 * ny;
-        // Seasonal daylight factor (higher in local spring/summer)
         const seasonAngle = ((tickInYear - 3) / ME.TICKS_PER_YEAR) * Math.PI * 2;
         const lightFactor = ME.clamp(0.75 + 0.35 * signedLat * Math.sin(seasonAngle) - this.aerosol * 0.45, 0.15, 1.15);
 
@@ -226,7 +222,7 @@
           const t = world.temp[i];
           const m = world.moisture[i];
 
-          // Decay rain/drought boost & flood timers
+          // Decay rain/drought boost, flood timers, and carrion
           if (world.rainBoost[i] !== 0) {
             world.rainBoost[i] *= 0.93;
             if (Math.abs(world.rainBoost[i]) < 0.01) world.rainBoost[i] = 0;
@@ -234,8 +230,11 @@
           if (world.floodTimer[i] > 0) {
             world.floodTimer[i] = Math.max(0, world.floodTimer[i] - 1);
           }
+          if (world.carrion[i] > 0) {
+            world.carrion[i] *= 0.85;
+            if (world.carrion[i] < 0.02) world.carrion[i] = 0;
+          }
 
-          // Slow crater weathering over centuries
           if (world.craterMask[i] > 0 && tickInYear === 0 && rng.next() < 0.03) {
             world.craterMask[i] = Math.max(0, world.craterMask[i] - 1);
           }
@@ -247,12 +246,11 @@
             world.fire[i] = 0;
             world.snowCover[i] = t < -2.5 ? Math.min(1, world.snowCover[i] + 0.25) : Math.max(0, world.snowCover[i] - 0.35);
 
-            // Phytoplankton logistic growth driven by upwelling, light, & unfrozen water
             const iceBlock = t < -2.5 ? 0.12 : 1.0;
-            const tempSuit = ME.clamp(1 - Math.abs(t - 15) / 28, 0.12, 1.0);
-            const K = ME.clamp((0.28 + world.upwelling[i] * 0.65) * tempSuit * iceBlock * lightFactor, 0.05, 0.96);
+            const tempSuit = ME.clamp(1 - Math.abs(t - 15) / 28, 0.14, 1.0);
+            const K = ME.clamp((0.30 + world.upwelling[i] * 0.65) * tempSuit * iceBlock * lightFactor, 0.06, 0.96);
             const p = world.plankton[i];
-            const growth = 0.19 * p * (1 - p / Math.max(0.06, K)) + (p < 0.06 ? 0.014 * K : 0);
+            const growth = 0.20 * p * (1 - p / Math.max(0.06, K)) + (p < 0.06 ? 0.016 * K : 0);
             world.plankton[i] = ME.clamp(p + growth, 0.02, 0.96);
             continue;
           }
@@ -260,30 +258,53 @@
           // LAND CELL
           world.plankton[i] = 0;
 
-          // Snow accumulation & melt
           if (t < 0.5) {
             world.snowCover[i] = Math.min(1, world.snowCover[i] + 0.22 * (0.4 + m));
           } else {
             world.snowCover[i] = Math.max(0, world.snowCover[i] - 0.14 * (t / 4));
           }
 
-          // Burn timer cooling
           if (world.burnTimer[i] > 0) {
             world.burnTimer[i] = Math.max(0, world.burnTimer[i] - 1);
             world.veg[i] = 0;
             world.vegStage[i] = 0;
-            // Volcanic ash leaves fertile soil once cooled
             if (world.burnTimer[i] === 0 && world.volcanoMask[i] === 0 && world.fertility[i] < 1.0) {
               world.fertility[i] = Math.min(1.0, world.fertility[i] + 0.05);
             }
             continue;
           }
 
-          // Fertility recovery slowly toward 1.0 (or stays elevated if volcanic > 1.0, slowly decaying over centuries)
           if (world.fertility[i] < 0.98) {
             world.fertility[i] += 0.004;
           } else if (world.fertility[i] > 1.05) {
-            world.fertility[i] -= 0.0006;
+            world.fertility[i] -= 0.0005;
+          }
+
+          // Check primordial plant landfall progression!
+          if (this.landPlantStage === 0) {
+            // Land is barren; measure warm moist coastline bordered by fertile ocean phytoplankton
+            if (t > 9 && m > 0.36 && world.snowCover[i] < 0.1) {
+              const nL = y * W + ME.wrapX(x - 1);
+              const nR = y * W + ME.wrapX(x + 1);
+              const nU = ME.clampY(y - 1) * W + x;
+              const nD = ME.clampY(y + 1) * W + x;
+              const adjPlk = Math.max(
+                world.elev[nL] < seaLevel ? world.plankton[nL] : 0,
+                world.elev[nR] < seaLevel ? world.plankton[nR] : 0,
+                world.elev[nU] < seaLevel ? world.plankton[nU] : 0,
+                world.elev[nD] < seaLevel ? world.plankton[nD] : 0
+              );
+              if (adjPlk > 0.30) {
+                coastalAlgaeTick += adjPlk;
+                if (firstPlantX === -1 || rng.next() < 0.02) {
+                  firstPlantX = x;
+                  firstPlantY = y;
+                }
+              }
+            }
+            world.veg[i] = 0;
+            world.vegStage[i] = 0;
+            continue;
           }
 
           // Active wildfire spread & burn-out
@@ -293,7 +314,6 @@
             fireSumY += y;
             world.veg[i] = Math.max(0, world.veg[i] - 0.35);
             if (world.veg[i] <= 0.04 || m > 0.72 || t < 2 || world.floodTimer[i] > 0) {
-              // Fire burns out leaving scorched ground (takes ~1.5-2.5 years to start succession)
               if (world.veg[i] <= 0.05) {
                 world.burnTimer[i] = 16;
                 world.vegStage[i] = 0;
@@ -301,7 +321,6 @@
               nextFire[i] = 0;
             } else {
               nextFire[i] = Math.max(0, world.fire[i] - 0.32);
-              // Spread to dry vegetated neighbors
               const dirs = [
                 y * W + ME.wrapX(x + 1),
                 y * W + ME.wrapX(x - 1),
@@ -319,21 +338,18 @@
                 ) {
                   const dryFactor = ME.clamp((0.52 - world.moisture[ni]) / 0.34, 0.05, 1.0);
                   const prob = dryFactor * (0.34 + 0.40 * world.veg[ni]);
-                  if (rng.next() < prob) {
-                    nextFire[ni] = 0.85;
-                  }
+                  if (rng.next() < prob) nextFire[ni] = 0.85;
                 }
               }
             }
           } else {
-            // Natural lightning ignition in dry, warm forests/shrubs
             if (
               world.veg[i] > 0.28 &&
               m < 0.54 &&
               t > 18 &&
               world.snowCover[i] < 0.05 &&
               world.floodTimer[i] === 0 &&
-              rng.next() < 0.00045 * (0.56 - m) * 4.0
+              rng.next() < 0.00038 * (0.56 - m) * 4.0
             ) {
               nextFire[i] = 0.9;
               fireCells++;
@@ -342,7 +358,29 @@
             }
           }
 
-          // Vegetation growth & ecological succession (0=bare -> 1=grass -> 2=shrub -> 3=forest)
+          // Vegetation growth & succession
+          // During Stage 1 (coastal colonization), vegetation only grows on cells adjacent to coast or already-vegetated cells!
+          let canColonize = this.landPlantStage >= 2 || world.veg[i] > 0.02;
+          if (!canColonize && prevVeg) {
+            const nL = y * W + ME.wrapX(x - 1);
+            const nR = y * W + ME.wrapX(x + 1);
+            const nU = ME.clampY(y - 1) * W + x;
+            const nD = ME.clampY(y + 1) * W + x;
+            const nearCoastWet =
+              m > 0.40 &&
+              (world.elev[nL] < seaLevel || world.elev[nR] < seaLevel || world.elev[nU] < seaLevel || world.elev[nD] < seaLevel);
+            const nearVeg =
+              prevVeg[nL] > 0.16 || prevVeg[nR] > 0.16 || prevVeg[nU] > 0.16 || prevVeg[nD] > 0.16;
+            if (nearCoastWet && rng.next() < 0.08) canColonize = true;
+            else if (nearVeg && rng.next() < 0.18) canColonize = true;
+          }
+
+          if (!canColonize) {
+            world.veg[i] = 0;
+            world.vegStage[i] = 0;
+            continue;
+          }
+
           const altPenalty = e - seaLevel > 0.44 ? ME.clamp(1 - (e - seaLevel - 0.44) * 4.5, 0, 1) : 1;
           const tempFactor =
             t < -1 ? 0 :
@@ -363,37 +401,60 @@
           if (Kveg > 0.04) {
             const growRate = 0.21 * lightFactor * snowPenalty * world.fertility[i];
             if (v < Kveg) {
-              v += growRate * Math.max(0.04, v) * (1 - v / Kveg) + (v < 0.05 ? 0.018 * Kveg : 0);
+              v += growRate * Math.max(0.04, v) * (1 - v / Kveg) + (v < 0.05 ? 0.02 * Kveg : 0);
             } else {
-              // Seasonal winter dieback or drought dieback
               v -= (v - Kveg) * 0.08;
             }
           } else {
-            // Cold/arid dieback
             v = Math.max(0, v - 0.06);
           }
 
           world.veg[i] = ME.clamp(v, 0, 0.98);
+          if (world.veg[i] >= 0.12) vegLandCount++;
 
-          // Succession stage transitions (gradual: grassland -> shrub -> forest)
           const st = world.vegStage[i];
-          if (v < 0.07) {
-            world.vegStage[i] = 0;
-          } else if (st === 0 && v >= 0.12) {
-            world.vegStage[i] = 1;
-          } else if (st === 1 && v >= 0.38 && m > 0.28 && rng.next() < 0.08) {
-            world.vegStage[i] = 2;
-          } else if (st === 2 && v >= 0.64 && m > 0.42 && t > 5 && rng.next() < 0.05) {
-            world.vegStage[i] = 3;
-          } else if (st === 3 && (v < 0.42 || m < 0.25)) {
-            world.vegStage[i] = 2;
-          } else if (st === 2 && v < 0.20) {
-            world.vegStage[i] = 1;
-          }
+          if (v < 0.07) world.vegStage[i] = 0;
+          else if (st === 0 && v >= 0.12) world.vegStage[i] = 1;
+          else if (st === 1 && v >= 0.38 && m > 0.28 && rng.next() < 0.09) world.vegStage[i] = 2;
+          else if (st === 2 && v >= 0.64 && m > 0.42 && t > 5 && rng.next() < 0.06) world.vegStage[i] = 3;
+          else if (st === 3 && (v < 0.42 || m < 0.25)) world.vegStage[i] = 2;
+          else if (st === 2 && v < 0.20) world.vegStage[i] = 1;
         }
       }
 
-      // Apply nextFire
+      world.vegetatedLandCount = vegLandCount;
+
+      // Trigger Plant Landfall (Stage 0 -> 1) when coastal algal productivity accumulates enough (delayed by meteor winter / ice age!)
+      if (this.landPlantStage === 0) {
+        this.coastalAlgaeAccum += coastalAlgaeTick * (1 - this.aerosol * 0.8) * (this.iceAgeActive ? 0.2 : 1.0);
+        if (this.coastalAlgaeAccum >= 26000 && firstPlantX !== -1) {
+          this.landPlantStage = 1;
+          this.plantLandfallYear = year;
+          // Seed initial moist coastal mosses around colonization sites
+          for (let y = 4; y < H - 4; y++) {
+            for (let x = 0; x < W; x++) {
+              const i = y * W + x;
+              if (world.elev[i] >= seaLevel && world.moisture[i] > 0.44 && world.temp[i] > 10) {
+                const adjSea =
+                  world.elev[y * W + ME.wrapX(x - 1)] < seaLevel ||
+                  world.elev[y * W + ME.wrapX(x + 1)] < seaLevel ||
+                  world.elev[ME.clampY(y - 1) * W + x] < seaLevel ||
+                  world.elev[ME.clampY(y + 1) * W + x] < seaLevel;
+                if (adjSea && rng.next() < 0.32) {
+                  world.veg[i] = 0.24;
+                  world.vegStage[i] = 1;
+                }
+              }
+            }
+          }
+          if (onClimateEvent) {
+            onClimateEvent('plant_landfall', { x: firstPlantX, y: firstPlantY, year });
+          }
+        }
+      } else if (this.landPlantStage === 1 && vegLandCount >= 260) {
+        this.landPlantStage = 2;
+      }
+
       for (let i = 0; i < N; i++) {
         world.fire[i] = nextFire[i];
       }
@@ -406,8 +467,8 @@
         this.wildfireCenterX = fireSumX / fireCells;
         this.wildfireCenterY = fireSumY / fireCells;
       } else if (this.wildfireAreaAccum >= 10 && this.wildfireReportCooldown === 0) {
-        if (onWildfireEvent) {
-          onWildfireEvent({
+        if (onClimateEvent) {
+          onClimateEvent('wildfire', {
             x: Math.round(this.wildfireCenterX),
             y: Math.round(this.wildfireCenterY),
             burnedCells: Math.round(this.wildfireAreaAccum),
@@ -493,6 +554,9 @@
         meanPrecip: this.meanPrecip,
         iceFraction: this.iceFraction,
         dayPhase: this.dayPhase,
+        landPlantStage: this.landPlantStage,
+        coastalAlgaeAccum: this.coastalAlgaeAccum,
+        plantLandfallYear: this.plantLandfallYear,
       };
     }
 
